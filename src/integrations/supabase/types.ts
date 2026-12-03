@@ -251,6 +251,50 @@ export type Database = {
         }
         Relationships: []
       }
+      contract_renewals: {
+        Row: {
+          contract_id: string
+          created_at: string
+          created_by: string | null
+          id: string
+          monthly_value: number
+          new_end_date: string
+          new_start_date: string
+          previous_end_date: string
+          source: string
+        }
+        Insert: {
+          contract_id: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          monthly_value: number
+          new_end_date: string
+          new_start_date: string
+          previous_end_date: string
+          source?: string
+        }
+        Update: {
+          contract_id?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          monthly_value?: number
+          new_end_date?: string
+          new_start_date?: string
+          previous_end_date?: string
+          source?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "contract_renewals_contract_id_fkey"
+            columns: ["contract_id"]
+            isOneToOne: false
+            referencedRelation: "contracts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       contract_schedules: {
         Row: {
           contract_id: string
@@ -299,6 +343,13 @@ export type Database = {
       }
       contracts: {
         Row: {
+          agenda_pending: boolean
+          last_renewed_at: string | null
+          non_renewal_at: string | null
+          non_renewal_by: string | null
+          non_renewal_reason: string | null
+          renewal_count: number
+          renewal_decision: string
           cancel_effective_month: string | null
           cancel_reason: string | null
           cancelled_at: string | null
@@ -328,6 +379,13 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          agenda_pending?: boolean
+          last_renewed_at?: string | null
+          non_renewal_at?: string | null
+          non_renewal_by?: string | null
+          non_renewal_reason?: string | null
+          renewal_count?: number
+          renewal_decision?: string
           cancel_effective_month?: string | null
           cancel_reason?: string | null
           cancelled_at?: string | null
@@ -356,6 +414,13 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          agenda_pending?: boolean
+          last_renewed_at?: string | null
+          non_renewal_at?: string | null
+          non_renewal_by?: string | null
+          non_renewal_reason?: string | null
+          renewal_count?: number
+          renewal_decision?: string
           cancel_effective_month?: string | null
           cancel_reason?: string | null
           cancelled_at?: string | null
@@ -1278,6 +1343,10 @@ export type Database = {
       contract_delete_impact: { Args: { _contract_id: string }; Returns: Json }
       delete_contract: { Args: { _contract_id: string }; Returns: Json }
       ensure_owner_access: { Args: Record<PropertyKey, never>; Returns: Json }
+      flag_non_renewal: {
+        Args: { _contract_id: string; _reason?: string }
+        Returns: Json
+      }
       generate_contract_receivables: {
         Args: { _contract_id: string }
         Returns: number
@@ -1305,6 +1374,7 @@ export type Database = {
         }
         Returns: string
       }
+      process_contract_renewals: { Args: Record<PropertyKey, never>; Returns: Json }
       recompute_receivable_summary: {
         Args: { _receivable_id: string }
         Returns: string
@@ -1335,6 +1405,10 @@ export type Database = {
       reverse_receivable_payment_core: {
         Args: { _payment_id: string; _reason: string; _receipt_reason: string }
         Returns: string[]
+      }
+      undo_non_renewal: {
+        Args: { _contract_id: string }
+        Returns: Json
       }
       write_audit: {
         Args: {

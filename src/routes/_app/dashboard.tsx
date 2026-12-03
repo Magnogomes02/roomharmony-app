@@ -60,7 +60,7 @@ function DashboardPage() {
           .gte("reference_month", monthStart).lte("reference_month", monthEnd)
           .or("kind.eq.avulso,parent_payable_id.not.is.null"),
         supabase.from("audit_logs").select("id, action, entity_type, created_at, metadata").order("created_at", { ascending: false }).limit(5),
-        supabase.from("contracts").select("id,professional_id,end_date,status").eq("status", "ativo").not("end_date", "is", null),
+        supabase.from("contracts").select("id,professional_id,end_date,status,renewal_decision").eq("status", "ativo").not("end_date", "is", null),
         supabase.from("professionals").select("id,full_name"),
         supabase.from("contract_schedules").select("contract_id,room_id"),
         supabase.from("rooms").select("id,name"),
@@ -116,11 +116,13 @@ function DashboardPage() {
         set.add(s.room_id);
         schedulesByContract.set(s.contract_id, set);
       }
-      const expiring = ((expiringContracts.data ?? []) as { id: string; professional_id: string; end_date: string | null }[])
+      const expiring = ((expiringContracts.data ?? []) as {
+        id: string; professional_id: string; end_date: string | null; renewal_decision: string;
+      }[])
         .filter((c) => !!c.end_date)
         .map((c) => {
           const end = parseDateOnlyLocal(c.end_date as string);
-          const diff = Math.floor((end.getTime() - today.getTime()) / 86400000);
+          const diff = Math.round((end.getTime() - today.getTime()) / 86400000);
           const roomIds = Array.from(schedulesByContract.get(c.id) ?? []);
           const roomsSummary = roomIds.map((id) => roomMap.get(id) ?? "Sala").join(", ");
           return {
@@ -129,9 +131,11 @@ function DashboardPage() {
             end_date: c.end_date as string,
             days_left: diff,
             rooms_summary: roomsSummary,
+            will_not_renew: c.renewal_decision === "nao_renovar",
           };
         })
-        .filter((c) => c.days_left >= 0 && c.days_left <= 30)
+        // Janela de decisão: até 30 dias à frente; vencidos ainda ativos e sem decisão também aparecem.
+        .filter((c) => c.days_left <= 30 && (c.days_left >= 0 || !c.will_not_renew))
         .sort((a, b) => a.days_left - b.days_left);
 
       return {
@@ -178,16 +182,8 @@ function DashboardPage() {
       );
     }
 
-    if ((stats.expiring ?? []).length > 0) {
-      const expiring = stats.expiring as { professional_name: string; days_left: number }[];
-      const names = expiring.map((c) => `${c.professional_name} (${c.days_left}d)`).join(", ");
-      createNotification(
-        user.email,
-        "Contratos próximos do vencimento",
-        `${expiring.length} contrato(s) vencem nos próximos 30 dias: ${names}.`,
-        { count: expiring.length, date: today },
-      );
-    }
+    // Avisos de vencimento de contrato (30/15/7 dias) são gerados no servidor por
+    // process_contract_renewals(), sem depender deste navegador.
   }, [stats, user?.email]);
 
   const cards = [
@@ -270,7 +266,7 @@ function DashboardPage() {
             <AlertTriangle className={`h-5 w-5 ${stats?.expiring && stats.expiring.length > 0 ? "text-warning" : "text-muted-foreground"}`} />
             Contratos próximos do vencimento
           </CardTitle>
-          <Link to="/contratos" className="inline-flex min-h-10 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Ver tudo →</Link>
+          <Link to="/contratos" className="inline-flex min-h-10 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Decidir em Contratos →</Link>
         </CardHeader>
         <CardContent>
           {isLoading ? (
@@ -279,10 +275,27 @@ function DashboardPage() {
             <p className="text-sm text-muted-foreground">Nenhum contrato vencendo nos próximos 30 dias.</p>
           ) : (
             <>
-              <p className="mb-3 text-sm">
-                <span className="font-medium">{stats.expiring.length}</span>{" "}
-                contrato{stats.expiring.length === 1 ? "" : "s"} vencendo nos próximos 30 dias.
-              </p>
+              {(() => {
+                const undecided = stats.expiring.filter((c) => !c.will_not_renew).length;
+                const flagged = stats.expiring.length - undecided;
+                return (
+                  <p className="mb-3 text-sm">
+                    {undecided > 0 && (
+                      <>
+                        <span className="font-medium">
+                          {undecided} contrato{undecided === 1 ? "" : "s"} sem decisão.
+                        </span>{" "}
+                        <span className="text-muted-foreground">Sem ação, renovam sozinhos no vencimento.</span>{" "}
+                      </>
+                    )}
+                    {flagged > 0 && (
+                      <span className="text-muted-foreground">
+                        {flagged} marcado{flagged === 1 ? "" : "s"} para não renovar.
+                      </span>
+                    )}
+                  </p>
+                );
+              })()}
               <ul className="divide-y divide-border">
                 {stats.expiring.slice(0, 5).map((c) => (
                   <li key={c.id} className="flex items-center justify-between py-2 text-sm">
@@ -294,13 +307,24 @@ function DashboardPage() {
                     </div>
                     <div className="ml-3 text-right">
                       <p className="text-xs">{formatDateOnlyBR(c.end_date)}</p>
-                      <p className="text-xs text-warning-ink">
-                        {c.days_left === 0 ? "vence hoje" : `${c.days_left} dia${c.days_left === 1 ? "" : "s"}`}
+                      <p className={`text-xs font-medium ${c.will_not_renew ? "text-muted-foreground" : "text-warning-ink"}`}>
+                        {c.will_not_renew
+                          ? "Não renova"
+                          : c.days_left < 0
+                            ? `Vencido há ${Math.abs(c.days_left)} dia${c.days_left === -1 ? "" : "s"}`
+                            : c.days_left === 0
+                              ? "Vence hoje"
+                              : `Renova em ${c.days_left} dia${c.days_left === 1 ? "" : "s"}`}
                       </p>
                     </div>
                   </li>
                 ))}
               </ul>
+              {stats.expiring.length > 5 && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  E mais {stats.expiring.length - 5} em Contratos.
+                </p>
+              )}
             </>
           )}
         </CardContent>

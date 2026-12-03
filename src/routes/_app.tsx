@@ -1,5 +1,6 @@
 import { createFileRoute, Outlet, useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { supabase } from "@/integrations/supabase/client";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/AppSidebar";
 import { NotificationBell } from "@/components/NotificationBell";
@@ -11,12 +12,24 @@ export const Route = createFileRoute("/_app")({
 });
 
 function AppLayout() {
-  const { user, loading } = useAuth();
+  const { user, loading, role } = useAuth();
   const navigate = useNavigate();
+  const renewalsChecked = useRef(false);
 
   useEffect(() => {
     if (!loading && !user) navigate({ to: "/login" });
   }, [user, loading, navigate]);
+
+  // Rede de segurança da renovação automática: o agendador do servidor é o caminho
+  // principal; quando um gestor abre o sistema, processa o que estiver pendente.
+  // A função é idempotente, então rodar nas duas pontas é seguro.
+  useEffect(() => {
+    if (role !== "gestor" || renewalsChecked.current) return;
+    renewalsChecked.current = true;
+    supabase.rpc("process_contract_renewals").then(({ error }) => {
+      if (error) console.warn("[renovacoes] process_contract_renewals falhou", error.message);
+    });
+  }, [role]);
 
   if (loading || !user) {
     return (

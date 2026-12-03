@@ -1,12 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Pencil, FileText, Paperclip, Download, Trash2, Search, FileDown, X, AlertTriangle, Ban } from "lucide-react";
+import { Plus, Pencil, FileText, Paperclip, Download, Trash2, Search, FileDown, X, AlertTriangle, Ban, CalendarClock, CalendarX, CalendarPlus } from "lucide-react";
+import { add, addDays, differenceInCalendarDays, intervalToDuration, startOfDay, subDays } from "date-fns";
 import { generateContractPdf } from "@/lib/contractPdf";
 import {
   formatDateOnlyBR,
   dateOnlyToLocalNoonISOString,
   getMonthIndexFromDateOnly,
   getYearFromDateOnly,
+  parseDateOnlyLocal,
   toDateOnlyString,
 } from "@/lib/dateOnly";
 import { supabase } from "@/integrations/supabase/client";
@@ -84,6 +86,8 @@ interface Contract {
   cancelled_at: string | null; cancel_reason: string | null;
   cancel_effective_month: string | null;
   termination_fee_amount: number | null; termination_fee_receivable_id: string | null;
+  renewal_decision: string; non_renewal_reason: string | null;
+  renewal_count: number; agenda_pending: boolean;
   professional?: Professional;
   schedules?: ScheduleRow[];
 }
@@ -130,6 +134,108 @@ interface ContractDeleteImpact {
 
 function plural(n: number, singular: string, pluralForm: string) {
   return `${n} ${n === 1 ? singular : pluralForm}`;
+}
+
+/** Janela, em dias, em que o gestor é chamado a decidir sobre a renovação. */
+const RENEWAL_WINDOW_DAYS = 30;
+
+type RenewalInfo =
+  | { kind: "pendente"; days: number }
+  | { kind: "atrasado"; days: number }
+  | { kind: "nao_renova"; days: number };
+
+/** Situação de renovação de um contrato ativo; null quando não há nada a decidir. */
+function getRenewalInfo(c: Contract): RenewalInfo | null {
+  if (c.status !== "ativo" || !c.end_date) return null;
+  const days = differenceInCalendarDays(parseDateOnlyLocal(c.end_date), startOfDay(new Date()));
+  if (c.renewal_decision === "nao_renovar") return { kind: "nao_renova", days };
+  if (days < 0) return { kind: "atrasado", days };
+  if (days <= RENEWAL_WINDOW_DAYS) return { kind: "pendente", days };
+  return null;
+}
+
+function renewalChipLabel(info: RenewalInfo): string {
+  if (info.kind === "nao_renova") return "Não renova";
+  if (info.kind === "atrasado") {
+    return info.days === -1 ? "Vencido ontem" : `Vencido há ${Math.abs(info.days)} dias`;
+  }
+  if (info.days === 0) return "Vence hoje";
+  if (info.days === 1) return "Vence amanhã";
+  return `Renova em ${info.days} dias`;
+}
+
+const chipBase =
+  "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 text-xs font-medium transition-colors max-md:min-h-10";
+
+/** Selos de renovação e de agenda pendente, exibidos sob a vigência do contrato. */
+function RenewalChips({
+  contract, canEdit, agendaBusy, onDecide, onGenerateAgenda,
+}: {
+  contract: Contract;
+  canEdit: boolean;
+  agendaBusy: boolean;
+  onDecide: () => void;
+  onGenerateAgenda: () => void;
+}) {
+  const info = getRenewalInfo(contract);
+  const showAgenda = contract.status === "ativo" && contract.agenda_pending;
+  if (!info && !showAgenda) return null;
+
+  const tone =
+    info?.kind === "nao_renova"
+      ? "border-border bg-muted text-foreground"
+      : info?.kind === "atrasado"
+        ? "border-destructive/40 bg-destructive/10 text-destructive"
+        : "border-warning/40 bg-warning/10 text-warning-ink";
+  const Icon = info?.kind === "nao_renova" ? CalendarX : CalendarClock;
+  const hint =
+    info?.kind === "nao_renova"
+      ? "Marcado para não renovar. Clique para ver ou desfazer."
+      : "Sem decisão, renova automaticamente no vencimento. Clique para decidir.";
+
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1.5">
+      {info && (canEdit ? (
+        <button
+          type="button"
+          onClick={onDecide}
+          title={hint}
+          className={cn(chipBase, tone, "cursor-pointer hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring")}
+        >
+          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {renewalChipLabel(info)}
+        </button>
+      ) : (
+        <span className={cn(chipBase, tone)}>
+          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {renewalChipLabel(info)}
+        </span>
+      ))}
+      {showAgenda && (canEdit ? (
+        <button
+          type="button"
+          onClick={onGenerateAgenda}
+          disabled={agendaBusy}
+          title="O contrato foi renovado e as reservas do novo período ainda não foram geradas. Clique para gerar."
+          className={cn(chipBase, "border-border bg-secondary text-foreground cursor-pointer hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50")}
+        >
+          <CalendarPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {agendaBusy ? "Gerando agenda..." : "Gerar agenda"}
+        </button>
+      ) : (
+        <span className={cn(chipBase, "border-border bg-secondary text-foreground")}>
+          <CalendarPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          Agenda pendente
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "object" && err && "message" in err) return String((err as { message: unknown }).message);
+  return String(err);
 }
 
 function monthLabel(referenceMonth: string) {
@@ -235,6 +341,13 @@ function ContratosPage() {
   const [cancelFeeAmount, setCancelFeeAmount] = useState("");
   const [cancelReason, setCancelReason] = useState("");
   const [cancelling, setCancelling] = useState(false);
+
+  const [renewalFilter, setRenewalFilter] = useState<"todos" | "a_vencer" | "agenda">("todos");
+  const [renewTarget, setRenewTarget] = useState<Contract | null>(null);
+  const [renewPreview, setRenewPreview] = useState<{ termLabel: string; newEnd: string } | null>(null);
+  const [renewReason, setRenewReason] = useState("");
+  const [renewSaving, setRenewSaving] = useState(false);
+  const [agendaBusyId, setAgendaBusyId] = useState<string | null>(null);
 
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachContract, setAttachContract] = useState<Contract | null>(null);
@@ -516,6 +629,126 @@ function ContratosPage() {
     }
   }
 
+  async function openRenewal(c: Contract) {
+    setRenewTarget(c);
+    setRenewReason("");
+    setRenewPreview(null);
+    if (!c.end_date) return;
+    try {
+      const { data } = await supabase
+        .from("contract_renewals")
+        .select("new_start_date")
+        .eq("contract_id", c.id)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      const start = parseDateOnlyLocal(c.start_date);
+      const lastStart = data?.[0]?.new_start_date as string | undefined;
+      const termStart = lastStart && parseDateOnlyLocal(lastStart) > start ? parseDateOnlyLocal(lastStart) : start;
+      const newStart = addDays(parseDateOnlyLocal(c.end_date), 1);
+      const dur = intervalToDuration({ start: termStart, end: newStart });
+      const newEnd = subDays(add(newStart, dur), 1);
+      const months = (dur.years ?? 0) * 12 + (dur.months ?? 0);
+      const days = dur.days ?? 0;
+      const parts: string[] = [];
+      if (months) parts.push(`${months} ${months === 1 ? "mês" : "meses"}`);
+      if (days) parts.push(`${days} ${days === 1 ? "dia" : "dias"}`);
+      setRenewPreview({ termLabel: parts.join(" e ") || "—", newEnd: toDateOnlyString(newEnd) });
+    } catch {
+      // sem pré-visualização: o diálogo continua funcional com o texto genérico
+    }
+  }
+
+  async function confirmNonRenewal() {
+    if (!renewTarget) return;
+    setRenewSaving(true);
+    try {
+      const { error } = await supabase.rpc("flag_non_renewal", {
+        _contract_id: renewTarget.id,
+        _reason: renewReason.trim() || undefined,
+      });
+      if (error) throw error;
+      toast.success("Contrato marcado para não renovar", {
+        description: renewTarget.end_date
+          ? `Ele encerra em ${formatDateOnlyBR(renewTarget.end_date)}. Você pode desfazer até lá.`
+          : undefined,
+      });
+      setRenewTarget(null);
+      await load();
+    } catch (err) {
+      toast.error("Não foi possível marcar a não renovação", { description: errorMessage(err) });
+    } finally {
+      setRenewSaving(false);
+    }
+  }
+
+  async function undoNonRenewal() {
+    if (!renewTarget) return;
+    setRenewSaving(true);
+    try {
+      const { error } = await supabase.rpc("undo_non_renewal", { _contract_id: renewTarget.id });
+      if (error) throw error;
+      toast.success("Renovação automática mantida", {
+        description: "O contrato volta a renovar sozinho no vencimento.",
+      });
+      setRenewTarget(null);
+      await load();
+    } catch (err) {
+      toast.error("Não foi possível desfazer", { description: errorMessage(err) });
+    } finally {
+      setRenewSaving(false);
+    }
+  }
+
+  async function clearAgendaPending(contractId: string) {
+    await supabase.from("contracts").update({ agenda_pending: false }).eq("id", contractId);
+  }
+
+  /** Gera as reservas do período renovado (só as que faltam), com a mesma prévia de conflitos. */
+  async function generateAgenda(c: Contract) {
+    if (!c.schedules || c.schedules.length === 0) {
+      toast.error("Este contrato não tem grade de horários para gerar a agenda.");
+      return;
+    }
+    setAgendaBusyId(c.id);
+    try {
+      const { data } = await supabase
+        .from("contract_renewals")
+        .select("new_start_date")
+        .eq("contract_id", c.id)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      const from = (data?.[0]?.new_start_date as string | undefined) ?? c.start_date;
+      const plan = await planContractBookings({
+        contract_id: c.id,
+        professional_id: c.professional_id,
+        start_date: from,
+        end_date: c.end_date,
+        schedules: c.schedules,
+      });
+      if (plan.toCreate.length === 0) {
+        await clearAgendaPending(c.id);
+        toast.success("A agenda deste período já estava completa.");
+        await load();
+        return;
+      }
+      if (plan.conflicts.length > 0) {
+        setGenPreview({ open: true, plan, contractId: c.id });
+        return;
+      }
+      const res = await commitGenerationPlan(plan);
+      await clearAgendaPending(c.id);
+      await logAudit("contract.agenda_generated", c.id, { created: res.created, from });
+      toast.success("Agenda do novo período gerada", {
+        description: `${res.created} reserva(s) criadas no calendário.`,
+      });
+      await load();
+    } catch (err) {
+      toast.error("Erro ao gerar a agenda", { description: errorMessage(err) });
+    } finally {
+      setAgendaBusyId(null);
+    }
+  }
+
   function addSchedule() {
     setSchedules((s) => [...s, {
       weekday: 1, room_id: rooms[0]?.id ?? "",
@@ -731,6 +964,7 @@ function ContratosPage() {
     }
     try {
       const res = await commitGenerationPlan(genPreview.plan);
+      if (genPreview.contractId) await clearAgendaPending(genPreview.contractId);
       toast.success("Reservas geradas", {
         description: `${res.created} criadas • ${res.conflictsRegistered} conflitos registrados para resolução em /conflitos.`,
       });
@@ -817,6 +1051,11 @@ function ContratosPage() {
     const maxV = maxValueFilter ? Number(maxValueFilter) : null;
     return contracts.filter((c) => {
       if (statusFilter !== "todos" && c.status !== statusFilter) return false;
+      if (renewalFilter === "a_vencer") {
+        const info = getRenewalInfo(c);
+        if (!info || info.kind === "nao_renova") return false;
+      }
+      if (renewalFilter === "agenda" && !c.agenda_pending) return false;
       if (roomFilter !== "todos") {
         if (!(c.schedules ?? []).some((s) => s.room_id === roomFilter)) return false;
       }
@@ -847,7 +1086,20 @@ function ContratosPage() {
       }
       return true;
     });
-  }, [contracts, search, statusFilter, roomFilter, startMonthFilter, startYearFilter, endMonthFilter, endYearFilter, minValueFilter, maxValueFilter, roomMap]);
+  }, [contracts, search, statusFilter, renewalFilter, roomFilter, startMonthFilter, startYearFilter, endMonthFilter, endYearFilter, minValueFilter, maxValueFilter, roomMap]);
+
+  // Pendências de renovação: contratos ativos a vencer (ou vencidos) sem decisão e agendas por gerar.
+  const pendingDecisionCount = useMemo(
+    () => contracts.filter((c) => {
+      const info = getRenewalInfo(c);
+      return info !== null && info.kind !== "nao_renova";
+    }).length,
+    [contracts],
+  );
+  const agendaPendingCount = useMemo(
+    () => contracts.filter((c) => c.status === "ativo" && c.agenda_pending).length,
+    [contracts],
+  );
 
   const tableSort = useTableSort<Contract>("contratos", {
     profissional: (c) => c.professional?.full_name,
@@ -887,6 +1139,7 @@ function ContratosPage() {
   function clearFilters() {
     setSearch("");
     setStatusFilter("ativo");
+    setRenewalFilter("todos");
     setRoomFilter("todos");
     setStartMonthFilter("todos");
     setStartYearFilter("todos");
@@ -942,6 +1195,54 @@ function ContratosPage() {
         <Card><CardContent className="p-4 text-sm text-muted-foreground">
           Cadastre ao menos um profissional ativo para emitir contratos.
         </CardContent></Card>
+      )}
+
+      {canEdit && (pendingDecisionCount > 0 || agendaPendingCount > 0) && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3"
+        >
+          <CalendarClock className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <div className="min-w-[16rem] flex-1 space-y-0.5 text-sm">
+            {pendingDecisionCount > 0 && (
+              <p>
+                <span className="font-medium">
+                  {pendingDecisionCount} {pendingDecisionCount === 1 ? "contrato vence" : "contratos vencem"} em até {RENEWAL_WINDOW_DAYS} dias ou já {pendingDecisionCount === 1 ? "venceu" : "venceram"}, sem decisão.
+                </span>{" "}
+                <span className="text-muted-foreground">Sem ação, renovam sozinhos no vencimento.</span>
+              </p>
+            )}
+            {agendaPendingCount > 0 && (
+              <p>
+                <span className="font-medium">
+                  {agendaPendingCount} {agendaPendingCount === 1 ? "contrato renovado aguarda" : "contratos renovados aguardam"} a geração da agenda.
+                </span>
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {pendingDecisionCount > 0 && (
+              <Button
+                size="sm"
+                variant={renewalFilter === "a_vencer" ? "default" : "outline"}
+                aria-pressed={renewalFilter === "a_vencer"}
+                onClick={() => setRenewalFilter(renewalFilter === "a_vencer" ? "todos" : "a_vencer")}
+              >
+                {renewalFilter === "a_vencer" ? "Mostrar todos" : "Ver contratos a vencer"}
+              </Button>
+            )}
+            {agendaPendingCount > 0 && (
+              <Button
+                size="sm"
+                variant={renewalFilter === "agenda" ? "default" : "outline"}
+                aria-pressed={renewalFilter === "agenda"}
+                onClick={() => setRenewalFilter(renewalFilter === "agenda" ? "todos" : "agenda")}
+              >
+                {renewalFilter === "agenda" ? "Mostrar todos" : "Ver agendas pendentes"}
+              </Button>
+            )}
+          </div>
+        </div>
       )}
 
       <Card>
@@ -1066,8 +1367,17 @@ function ContratosPage() {
                     <TableCell className="font-medium">{c.professional?.full_name ?? "—"}</TableCell>
                     <TableCell className="text-sm">{summarizeSchedules(c.schedules)}</TableCell>
                     <TableCell className="text-sm">
-                      {formatDateOnlyBR(c.start_date)}
-                      {c.end_date && <> – {formatDateOnlyBR(c.end_date)}</>}
+                      <div>
+                        {formatDateOnlyBR(c.start_date)}
+                        {c.end_date && <> – {formatDateOnlyBR(c.end_date)}</>}
+                      </div>
+                      <RenewalChips
+                        contract={c}
+                        canEdit={canEdit}
+                        agendaBusy={agendaBusyId === c.id}
+                        onDecide={() => openRenewal(c)}
+                        onGenerateAgenda={() => generateAgenda(c)}
+                      />
                     </TableCell>
                     <TableCell>
                       {Number(c.monthly_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
@@ -1742,6 +2052,82 @@ function ContratosPage() {
               {cancelling ? "Cancelando..." : "Confirmar cancelamento"}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Decisão de renovação */}
+      <Dialog open={!!renewTarget} onOpenChange={(o) => { if (!o && !renewSaving) setRenewTarget(null); }}>
+        <DialogContent>
+          {renewTarget && (() => {
+            const info = getRenewalInfo(renewTarget);
+            const flagged = renewTarget.renewal_decision === "nao_renovar";
+            const value = Number(renewTarget.monthly_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="font-serif">Renovação do contrato</DialogTitle>
+                  <DialogDescription>
+                    {renewTarget.professional?.full_name ?? "—"} · vigência até{" "}
+                    {renewTarget.end_date ? formatDateOnlyBR(renewTarget.end_date) : "—"}
+                    {info ? ` (${renewalChipLabel(info).toLowerCase()})` : ""}
+                  </DialogDescription>
+                </DialogHeader>
+
+                {flagged ? (
+                  <div className="space-y-3 text-sm">
+                    <p>
+                      Este contrato está marcado para <strong>não renovar</strong>. Ele será encerrado
+                      após o vencimento, sem multa e sem lançar perda financeira.
+                    </p>
+                    {renewTarget.non_renewal_reason && (
+                      <p className="text-muted-foreground">Motivo informado: {renewTarget.non_renewal_reason}</p>
+                    )}
+                    <p className="text-muted-foreground">
+                      Você pode desfazer até o dia do vencimento; depois disso o contrato encerra.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-4 text-sm">
+                    <p>
+                      {info?.kind === "atrasado"
+                        ? "Este contrato já venceu e continua ativo. Para mantê-lo, edite as datas do contrato; para encerrar, marque como não renovar."
+                        : renewPreview
+                          ? <>Sem decisão até o vencimento, o contrato renova sozinho por <strong>{renewPreview.termLabel}</strong>, até <strong>{formatDateOnlyBR(renewPreview.newEnd)}</strong>, com o mesmo valor ({value}) e a mesma grade de horários.</>
+                          : <>Sem decisão até o vencimento, o contrato renova sozinho pelo mesmo prazo, com o mesmo valor ({value}) e a mesma grade de horários.</>}
+                    </p>
+                    <div className="space-y-2">
+                      <Label htmlFor="renew-reason">Motivo da não renovação (opcional)</Label>
+                      <Textarea
+                        id="renew-reason"
+                        rows={3}
+                        value={renewReason}
+                        onChange={(e) => setRenewReason(e.target.value)}
+                        placeholder="Ex.: profissional avisou que vai se mudar"
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        Marcar como não renovar não gera multa nem perda. Você pode desfazer até o vencimento.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <DialogFooter>
+                  <Button variant="outline" onClick={() => setRenewTarget(null)} disabled={renewSaving}>
+                    {flagged ? "Fechar" : "Manter renovação automática"}
+                  </Button>
+                  {flagged ? (
+                    <Button onClick={undoNonRenewal} disabled={renewSaving}>
+                      {renewSaving ? "Desfazendo..." : "Desfazer e manter renovação"}
+                    </Button>
+                  ) : (
+                    <Button onClick={confirmNonRenewal} disabled={renewSaving}>
+                      {renewSaving ? "Salvando..." : "Não renovar este contrato"}
+                    </Button>
+                  )}
+                </DialogFooter>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
