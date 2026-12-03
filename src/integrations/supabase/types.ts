@@ -1573,6 +1573,10 @@ export type Database = {
         }
         Returns: Json
       }
+      convert_contract_prebookings: {
+        Args: { _contract_id: string; _from: string; _to: string }
+        Returns: Json
+      }
       create_contract_addendum: {
         Args: {
           _contract_id: string
@@ -1600,6 +1604,10 @@ export type Database = {
       generate_contract_receivables: {
         Args: { _contract_id: string }
         Returns: number
+      }
+      generate_contract_bookings: {
+        Args: { _contract_id: string; _from: string; _to: string }
+        Returns: Json
       }
       has_role: {
         Args: {
@@ -1671,6 +1679,11 @@ export type Database = {
       }
       signature_open: {
         Args: { _cpf: string; _ip?: string; _token: string; _user_agent?: string }
+        Returns: Json
+      }
+      sync_all_prebookings: { Args: Record<PropertyKey, never>; Returns: Json }
+      sync_contract_prebookings: {
+        Args: { _contract_id: string }
         Returns: Json
       }
       undo_non_renewal: {

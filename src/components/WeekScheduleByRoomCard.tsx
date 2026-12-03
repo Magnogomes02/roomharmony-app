@@ -96,7 +96,7 @@ export function WeekScheduleByRoomCard() {
           .select("id,start_at,end_at,room_id,professional_id,status")
           .lt("start_at", weekEnd.toISOString())
           .gt("end_at", weekStart.toISOString())
-          .in("status", ["ativa", "conflito"])
+          .in("status", ["ativa", "conflito", "pre_reserva"])
           .order("start_at"),
         supabase
           .from("rooms")
@@ -179,6 +179,7 @@ export function WeekScheduleByRoomCard() {
             const prof = data?.pros[b.professional_id];
             const profColor = entityColor(prof?.color_hex, b.professional_id);
             const isConflict = b.status === "conflito";
+            const isPre = b.status === "pre_reserva";
             const s = new Date(b.start_at);
             const e = new Date(b.end_at);
             const crosses = spans && spans.length > 1;
@@ -188,15 +189,16 @@ export function WeekScheduleByRoomCard() {
                 to="/calendario"
                 className={`block overflow-hidden rounded border-l-2 px-1.5 py-1 text-[10px] leading-tight transition hover:opacity-90 ${
                   isConflict ? "ring-1 ring-destructive/60" : ""
-                }`}
-                style={colorBlockStyle(profColor)}
-                title={crosses ? "Atravessa turnos" : undefined}
+                } ${isPre ? "border-dashed border-muted-foreground/60 bg-muted/60" : ""}`}
+                style={isPre ? undefined : colorBlockStyle(profColor)}
+                title={isPre ? "Pré-reserva: contrato em período de renovação" : crosses ? "Atravessa turnos" : undefined}
               >
                 <div className="truncate font-medium">
                   {format(s, "HH:mm")}–{format(e, "HH:mm")}
                   {crosses && <span className="ml-1 opacity-70">↕</span>}
                 </div>
                 <div className="truncate opacity-80">{prof?.full_name ?? "—"}</div>
+                {isPre && <div className="mt-0.5 text-[10px] font-medium text-muted-foreground">Pré-reserva</div>}
                 {isConflict && (
                   <div className="mt-0.5 flex items-center gap-0.5 text-[10px] font-medium text-destructive">
                     <AlertTriangle className="h-2.5 w-2.5" />

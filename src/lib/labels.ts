@@ -3,6 +3,7 @@
 export const BOOKING_STATUS_LABELS: Record<string, string> = {
   ativa: "Ativa",
   conflito: "Em conflito",
+  pre_reserva: "Pré-reserva",
   realocada: "Realocada",
   cancelada: "Cancelada",
 };

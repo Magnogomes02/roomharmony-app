@@ -91,7 +91,8 @@ export async function planContractBookings(input: ContractGenInput): Promise<Gen
     .from("bookings")
     .select("id,room_id,start_at,end_at,status,contract_id")
     .in("room_id", roomIds)
-    .in("status", ["ativa", "conflito"])
+    // pré-reservas de outros contratos também seguram a sala
+    .in("status", ["ativa", "conflito", "pre_reserva"])
     .lt("start_at", winEnd)
     .gt("end_at", winStart);
   const others = (candidate ?? []).filter((b) => b.contract_id !== input.contract_id);
@@ -192,3 +193,24 @@ export async function commitGenerationPlan(plan: GenerationPlan): Promise<{
 }
 
 export const WEEKDAY_LABELS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+
+/**
+ * Converte em reservas reais as pré-reservas do contrato dentro do período (nunca cria reservas novas).
+ * Use depois de gerar/estender o período de um contrato que já tinha pré-reservas.
+ */
+export async function convertContractPrebookings(contractId: string, from: string, to: string | null): Promise<void> {
+  if (!to) return;
+  const { error } = await supabase.rpc("convert_contract_prebookings", {
+    _contract_id: contractId, _from: from, _to: to,
+  });
+  if (error) console.warn("[pre-reservas] conversão falhou", error.message);
+}
+
+/**
+ * Atualiza as pré-reservas do contrato (próximo período): cria, ajusta ou remove conforme o contrato.
+ * Não bloqueia o fluxo do usuário: erros só vão para o console (o job diário também corrige).
+ */
+export async function syncContractPrebookings(contractId: string): Promise<void> {
+  const { error } = await supabase.rpc("sync_contract_prebookings", { _contract_id: contractId });
+  if (error) console.warn("[pre-reservas] sincronização falhou", error.message);
+}

@@ -24,7 +24,7 @@ import {
   buildAddendumSnapshot, generateAddendumPdf, type AddendumPdfData, type ContractPdfData,
 } from "@/lib/contractPdf";
 import {
-  commitGenerationPlan, planContractBookings, WEEKDAY_LABELS,
+  commitGenerationPlan, planContractBookings, syncContractPrebookings, WEEKDAY_LABELS,
   type GenerationPlan, type ScheduleRow,
 } from "@/lib/contractBookings";
 import { computeRowConflicts, loadBusySlots, type BusySlot } from "@/lib/scheduleConflicts";
@@ -429,6 +429,8 @@ export function ContractAddendumDialog({
     const res = await commitGenerationPlan(p);
     const done = await supabase.from("contract_addenda").update({ bookings_pending: false }).eq("id", a.id);
     if (done.error) throw done.error;
+    // a grade mudou: atualiza as pré-reservas do próximo período
+    await syncContractPrebookings(contract.id);
     return { created: res.created, conflicts: res.conflictsRegistered };
   }
 

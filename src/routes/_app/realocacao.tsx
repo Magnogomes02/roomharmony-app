@@ -158,7 +158,7 @@ function RealocacaoPage() {
       const maxE = new Date(Math.max(...items.map((i) => i.newEnd.getTime())));
       const { data: dest } = await supabase.from("bookings")
         .select("id,professional_id,room_id,start_at,end_at,status,contract_id,is_maintenance,avulso_amount,avulso_paid_at")
-        .eq("room_id", destRoom).in("status", ["ativa", "conflito"])
+        .eq("room_id", destRoom).in("status", ["ativa", "conflito", "pre_reserva"])
         .lt("start_at", maxE.toISOString()).gt("end_at", minS.toISOString());
       const sourceIds = new Set(source.map((s) => s.id));
       const destB = ((dest as Booking[]) ?? []).filter((d) => !sourceIds.has(d.id));

@@ -40,6 +40,7 @@ import { toast } from "sonner";
 import { CONTRACT_STATUS_LABELS, labelOf } from "@/lib/labels";
 import {
   planContractBookings, commitGenerationPlan, WEEKDAY_LABELS,
+  convertContractPrebookings, syncContractPrebookings,
   type ScheduleRow, type GenerationPlan,
 } from "@/lib/contractBookings";
 import {
@@ -653,6 +654,7 @@ function ContratosPage() {
         reason: cancelReason.trim(),
         ...result,
       });
+      await syncContractPrebookings(cancelTarget.id);
       toast.success("Contrato cancelado", {
         description: `${result.receivables_cancelled ?? 0} recebível(is) lançados como perda · ${result.bookings_cancelled ?? 0} reserva(s) cancelada(s).`,
       });
@@ -789,6 +791,7 @@ function ContratosPage() {
         .order("created_at", { ascending: false })
         .limit(1);
       const from = (data?.[0]?.new_start_date as string | undefined) ?? c.start_date;
+      await convertContractPrebookings(c.id, from, c.end_date);
       const plan = await planContractBookings({
         contract_id: c.id,
         professional_id: c.professional_id,
@@ -798,6 +801,7 @@ function ContratosPage() {
       });
       if (plan.toCreate.length === 0) {
         await clearAgendaPending(c.id);
+        await syncContractPrebookings(c.id);
         toast.success("A agenda deste período já estava completa.");
         await load();
         return;
@@ -809,6 +813,7 @@ function ContratosPage() {
       const res = await commitGenerationPlan(plan);
       await clearAgendaPending(c.id);
       await logAudit("contract.agenda_generated", c.id, { created: res.created, from });
+      await syncContractPrebookings(c.id);
       toast.success("Agenda do novo período gerada", {
         description: `${res.created} reserva(s) criadas no calendário.`,
       });
@@ -979,6 +984,12 @@ function ContratosPage() {
           .eq("id", contractId);
         if (activErr) throw activErr;
       }
+
+      // Pré-reservas: as do período que passou a valer viram reservas; as do próximo período são atualizadas.
+      if (form.status === "ativo") {
+        await convertContractPrebookings(contractId, form.start_date, form.end_date || null);
+      }
+      await syncContractPrebookings(contractId);
 
       // Se ativo, prepara geração de bookings com prévia de conflitos
       if (form.status === "ativo") {

@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { BOOKING_SOURCE_LABELS, BOOKING_STATUS_LABELS, capitalizeFirst, labelOf } from "@/lib/labels";
 import { entityColor, sortRooms } from "@/lib/entityColors";
-import { toDateOnlyString } from "@/lib/dateOnly";
+import { formatDateOnlyBR, toDateOnlyString } from "@/lib/dateOnly";
 import { findOverlappingBookings, registerBookingConflicts } from "@/lib/scheduleConflicts";
 import { useConfirm } from "@/components/ConfirmDialog";
 
@@ -82,6 +82,7 @@ const STATUS_COLORS: Record<string, string> = {
   cancelada: "bg-destructive/10 border-destructive/40 text-muted-foreground line-through",
   realocada: "bg-muted border-border text-muted-foreground",
   conflito: "bg-warning/20 border-warning text-foreground",
+  pre_reserva: "border-dashed border-muted-foreground/60 bg-muted/60 text-foreground",
 };
 
 function toTimeStr(d: Date) {
@@ -103,12 +104,14 @@ function CalendarioPage() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
+  // fim do contrato de cada pré-reserva exibida (para o texto "vence em ...")
+  const [contractEnds, setContractEnds] = useState<Map<string, string>>(new Map());
   const [loading, setLoading] = useState(true);
 
   // filtros
   const [roomFilter, setRoomFilter] = useState<Set<string>>(new Set());
   const [profFilter, setProfFilter] = useState<Set<string>>(new Set());
-  const [statusFilter, setStatusFilter] = useState<Set<string>>(new Set(["ativa", "conflito"]));
+  const [statusFilter, setStatusFilter] = useState<Set<string>>(new Set(["ativa", "conflito", "pre_reserva"]));
   const [colorMode, setColorMode] = useState<ColorMode>("sala");
   const [profSearch, setProfSearch] = useState("");
 
@@ -148,7 +151,19 @@ function CalendarioPage() {
       .gt("end_at", dayStart)
       .order("start_at");
     if (error) toast.error("Erro ao carregar reservas", { description: error.message });
-    setBookings((data as Booking[]) ?? []);
+    const rows = (data as Booking[]) ?? [];
+    setBookings(rows);
+    const contractIds = Array.from(new Set(
+      rows.filter((b) => b.status === "pre_reserva" && b.contract_id).map((b) => b.contract_id as string),
+    ));
+    if (contractIds.length > 0) {
+      const { data: cs } = await supabase.from("contracts").select("id,end_date").in("id", contractIds);
+      setContractEnds(new Map(
+        ((cs ?? []) as { id: string; end_date: string | null }[])
+          .filter((c) => !!c.end_date)
+          .map((c) => [c.id, c.end_date as string]),
+      ));
+    }
     setLoading(false);
   }, [date]);
 
@@ -183,10 +198,33 @@ function CalendarioPage() {
       .from("bookings")
       .select("id,professional_id,room_id,start_at,end_at,status,source,contract_id,reallocated_from,reallocated_to,is_maintenance")
       .eq("room_id", roomId)
-      .in("status", ["ativa", "conflito"])
+      .in("status", ["ativa", "conflito", "pre_reserva"])
       .lt("start_at", end.toISOString())
       .gt("end_at", start.toISOString());
     return ((data as Booking[]) ?? []).filter((b) => b.id !== ignoreId);
+  }
+
+  /** Texto do aviso de conflito; destaca as pré-reservas (contratos em período de renovação). */
+  async function conflictMessage(conflicts: Booking[], fallback: string): Promise<string> {
+    const pre = conflicts.filter((c) => c.status === "pre_reserva");
+    if (pre.length === 0) return fallback;
+    const ids = Array.from(new Set(pre.map((p) => p.contract_id).filter(Boolean) as string[]));
+    const ends = new Map<string, string>();
+    if (ids.length > 0) {
+      const { data: cs } = await supabase.from("contracts").select("id,end_date").in("id", ids);
+      for (const c of (cs ?? []) as { id: string; end_date: string | null }[]) {
+        if (c.end_date) ends.set(c.id, c.end_date);
+      }
+    }
+    const who = Array.from(new Set(pre.map((p) => {
+      const name = profMap.get(p.professional_id)?.full_name ?? "um profissional";
+      const end = p.contract_id ? ends.get(p.contract_id) : undefined;
+      return end ? `${name} (contrato vence em ${formatDateOnlyBR(end)})` : name;
+    })));
+    const others = conflicts.length - pre.length;
+    return `Esta sala está pré-reservada para a renovação de: ${who.join("; ")}.`
+      + `${others > 0 ? ` Há também ${others} reserva(s) sobreposta(s).` : ""}`
+      + " Se continuar, o choque será registrado em Conflitos. Deseja continuar?";
   }
 
   // Sobreposição aceita pelo gestor vira conflito pendente (aparece em
@@ -254,7 +292,7 @@ function CalendarioPage() {
       if (conflicts.length > 0) {
         setConflictWarn({
           open: true,
-          message: `Já existe ${conflicts.length} reserva(s) sobrepostas nessa sala. Deseja criar mesmo assim?`,
+          message: await conflictMessage(conflicts, `Já existe ${conflicts.length} reserva(s) sobrepostas nessa sala. Deseja criar mesmo assim?`),
           onConfirm: () => { setConflictWarn((c) => ({ ...c, open: false })); saveNew(true); },
         });
         return;
@@ -336,6 +374,23 @@ function CalendarioPage() {
     loadBookings();
   }
 
+  async function releasePrebooking(b: Booking) {
+    const ok = await ask({
+      title: "Liberar esta data da pré-reserva?",
+      description: `Só ${format(parseISO(b.start_at), "dd/MM 'às' HH:mm")} deixa de ser pré-reservada; as demais datas continuam. Se o contrato renovar, esta data não entrará na agenda automática.`,
+      confirmLabel: "Liberar data",
+      cancelLabel: "Voltar",
+      destructive: true,
+    });
+    if (!ok) return;
+    const { error } = await supabase.from("bookings").update({ status: "cancelada" }).eq("id", b.id);
+    if (error) { toast.error("Erro ao liberar", { description: error.message }); return; }
+    await audit("booking.prebooking_release", b.id, { date: b.start_at });
+    toast.success("Data liberada");
+    setDetailBooking(null);
+    loadBookings();
+  }
+
   function openRealloc(b: Booking) {
     const s = parseISO(b.start_at), e = parseISO(b.end_at);
     setReallocForm({ room_id: b.room_id, date: startOfDay(s), start: toTimeStr(s), end: toTimeStr(e) });
@@ -353,7 +408,7 @@ function CalendarioPage() {
       if (conflicts.length > 0) {
         setConflictWarn({
           open: true,
-          message: `Conflito com ${conflicts.length} reserva(s). Realocar mesmo assim?`,
+          message: await conflictMessage(conflicts, `Conflito com ${conflicts.length} reserva(s). Realocar mesmo assim?`),
           onConfirm: () => { setConflictWarn((c) => ({ ...c, open: false })); saveRealloc(true); },
         });
         return;
@@ -541,7 +596,7 @@ function CalendarioPage() {
 
             <div className="space-y-2" role="group" aria-labelledby="filtro-status">
               <Label id="filtro-status" className="text-xs uppercase tracking-wide text-muted-foreground">Status</Label>
-              {["ativa", "conflito", "realocada", "cancelada"].map((s) => (
+              {["ativa", "conflito", "pre_reserva", "realocada", "cancelada"].map((s) => (
                 <label key={s} className="flex items-center gap-2 text-sm">
                   <Checkbox checked={statusFilter.has(s)} onCheckedChange={() => setStatusFilter((p) => toggleSet(p, s))} />
                   {labelOf(BOOKING_STATUS_LABELS, s)}
@@ -641,11 +696,13 @@ function CalendarioPage() {
                             const prof = profMap.get(b.professional_id);
                             // modo "status": cor do estado; modos "sala"/"profissional": cor
                             // cadastrada da entidade ou a paleta terrosa de reserva (entityColor)
-                            const colorClass = colorMode === "status"
+                            const isPre = b.status === "pre_reserva";
+                            const preEnd = isPre && b.contract_id ? contractEnds.get(b.contract_id) : undefined;
+                            const colorClass = colorMode === "status" || isPre
                               ? STATUS_COLORS[b.status] ?? STATUS_COLORS.ativa
                               : "text-foreground";
                             let inlineStyle: React.CSSProperties = { top, height, left: 2, right: 2 };
-                            if (colorMode !== "status") {
+                            if (colorMode !== "status" && !isPre) {
                               const c = colorMode === "sala"
                                 ? entityColor(roomMap.get(b.room_id)?.color_hex, b.room_id)
                                 : entityColor(prof?.color_hex, b.professional_id);
@@ -656,6 +713,7 @@ function CalendarioPage() {
                                 key={b.id}
                                 type="button"
                                 onClick={() => setDetailBooking(b)}
+                                title={isPre ? `Pré-reserva: contrato de ${prof?.full_name ?? "—"}${preEnd ? ` vence em ${formatDateOnlyBR(preEnd)}` : ""}` : undefined}
                                 style={b.is_maintenance ? { top, height, left: 2, right: 2 } : inlineStyle}
                                 className={cn(
                                   "absolute overflow-hidden rounded-md border-l-4 px-2 py-1 text-left text-xs shadow-sm transition hover:shadow-md",
@@ -674,6 +732,11 @@ function CalendarioPage() {
                                 <div className="truncate opacity-70">
                                   {toTimeStr(parseISO(b.start_at))} – {toTimeStr(parseISO(b.end_at))}
                                 </div>
+                                {isPre && (
+                                  <div className="truncate text-[10px] font-medium text-muted-foreground">
+                                    Pré-reserva{preEnd ? ` · vence ${formatDateOnlyBR(preEnd).slice(0, 5)}` : ""}
+                                  </div>
+                                )}
                                 {!b.is_maintenance && b.source !== "recorrencia" && (
                                   <Badge variant="outline" className="mt-0.5 h-4 px-1 text-[10px]">{labelOf(BOOKING_SOURCE_LABELS, b.source)}</Badge>
                                 )}
@@ -787,8 +850,22 @@ function CalendarioPage() {
                   <Badge variant="outline">{labelOf(BOOKING_STATUS_LABELS, detailBooking.status)}</Badge>
                   <Badge variant="outline">{labelOf(BOOKING_SOURCE_LABELS, detailBooking.source)}</Badge>
                 </div>
+                {detailBooking.status === "pre_reserva" && (
+                  <p className="rounded-md border border-dashed bg-muted/50 p-3 text-muted-foreground">
+                    Esta sala está pré-reservada para a renovação do contrato
+                    {detailBooking.contract_id && contractEnds.get(detailBooking.contract_id)
+                      ? `, que vence em ${formatDateOnlyBR(contractEnds.get(detailBooking.contract_id))}`
+                      : ""}
+                    . Se o contrato renovar, vira reserva; se for encerrado, a sala é liberada.
+                  </p>
+                )}
               </div>
               <DialogFooter className="flex-wrap gap-2">
+                {canEdit && detailBooking.status === "pre_reserva" && (
+                  <Button variant="destructive" onClick={() => releasePrebooking(detailBooking)}>
+                    <Ban className="mr-2 h-4 w-4" /> Liberar esta data
+                  </Button>
+                )}
                 {canEdit && detailBooking.status === "ativa" && (
                   <>
                     <Button variant="outline" onClick={() => openRealloc(detailBooking)}>

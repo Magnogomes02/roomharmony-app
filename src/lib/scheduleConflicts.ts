@@ -202,7 +202,7 @@ export interface OverlappingBooking {
   status: string;
 }
 
-/** Reservas ativas ou em conflito que se sobrepõem ao intervalo na sala. */
+/** Reservas ativas, em conflito ou pré-reservas que se sobrepõem ao intervalo na sala. */
 export async function findOverlappingBookings(
   roomId: string,
   start: Date,
@@ -213,7 +213,7 @@ export async function findOverlappingBookings(
     .from("bookings")
     .select("id,status")
     .eq("room_id", roomId)
-    .in("status", ["ativa", "conflito"])
+    .in("status", ["ativa", "conflito", "pre_reserva"])
     .lt("start_at", end.toISOString())
     .gt("end_at", start.toISOString());
   if (error) throw error;
