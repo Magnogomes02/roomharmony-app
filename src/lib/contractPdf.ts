@@ -10,6 +10,7 @@ import {
   type SignatureSettings,
 } from "@/lib/contractTemplates";
 import { formatAnyDateBR, formatDateOnlyBR } from "@/lib/dateOnly";
+import { getInitialAddendumTemplate } from "@/lib/addendumTemplates";
 
 export interface ContractPdfData {
   professional: {
@@ -634,3 +635,64 @@ function renderBlocksAt(ctx: DrawCtx, blocks: Block[], data: ContractTemplateRen
 
 // Keep renderBlocks export-free unused warning down
 void renderBlocks;
+
+export interface AddendumPdfData {
+  /** Dados do contrato (os mesmos usados no PDF do contrato). */
+  contract: ContractPdfData;
+  addendum: {
+    number: number;
+    /** Primeiro dia do mês de vigência (YYYY-MM-01). */
+    effective_month: string;
+    previous_value: number;
+    new_value: number;
+    percent: number | null;
+  };
+}
+
+function addendumRenderData(a: AddendumPdfData["addendum"]): ContractTemplateRenderData {
+  const [y, m] = a.effective_month.split("-").map(Number);
+  const monthLabel = new Date(y, (m || 1) - 1, 1).toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+  const pct = a.percent == null
+    ? ""
+    : `, variação de ${Number(a.percent).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`;
+  return {
+    ADITIVO_NUMERO: String(a.number),
+    ADITIVO_VALOR_ANTERIOR: fmtBRL(a.previous_value),
+    ADITIVO_VALOR_NOVO: fmtBRL(a.new_value),
+    ADITIVO_VARIACAO: pct,
+    ADITIVO_VIGENCIA: monthLabel,
+  };
+}
+
+/**
+ * Gera o PDF do aditivo de reajuste e devolve o arquivo, sem baixá-lo, para o
+ * chamador anexar ao contrato e/ou entregar ao usuário.
+ */
+export async function generateAddendumPdf(input: AddendumPdfData): Promise<{ blob: Blob; fileName: string }> {
+  const branding = await getClinicBranding();
+  const settings = await loadContractTemplatesSettings();
+  const sig = settings.signature_settings ?? DEFAULT_SIGNATURE_SETTINGS;
+  const template = getInitialAddendumTemplate();
+
+  const data = { ...buildRenderData(input.contract, branding), ...addendumRenderData(input.addendum) };
+  const renderedTitle = renderContractTemplate(template.title, data).trim();
+
+  const doc = new jsPDF({ unit: "pt", format: "a4" });
+  const headerY = await drawHeader(doc, branding, renderedTitle);
+
+  const blocks = htmlToBlocks(template.body_html);
+  const state = { y: headerY };
+  const ctx: DrawCtx = {
+    doc,
+    get y() { return state.y; },
+    set y(v: number) { state.y = v; },
+    ensureSpace: (h: number) => {
+      if (state.y + h > PAGE.h - FOOTER_RESERVE) { doc.addPage(); state.y = MARGIN; }
+    },
+  };
+  renderBlocksAt(ctx, blocks, data, sig);
+
+  const fileName = `aditivo-${input.addendum.number}-${input.contract.professional.full_name.replace(/\s+/g, "_")}-${input.addendum.effective_month}.pdf`;
+  return { blob: doc.output("blob"), fileName };
+}
+

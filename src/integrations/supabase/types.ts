@@ -214,6 +214,91 @@ export type Database = {
           },
         ]
       }
+      contract_addenda: {
+        Row: {
+          addendum_number: number
+          applied_to_contract: boolean
+          attachment_id: string | null
+          cancel_reason: string | null
+          cancelled_at: string | null
+          cancelled_by: string | null
+          contract_id: string
+          created_at: string
+          created_by: string | null
+          effective_month: string
+          id: string
+          kind: string
+          new_value: number
+          notes: string | null
+          percent: number | null
+          previous_value: number
+          signature_hash: string | null
+          signed_at: string | null
+          signed_by_name: string | null
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          addendum_number: number
+          applied_to_contract?: boolean
+          attachment_id?: string | null
+          cancel_reason?: string | null
+          cancelled_at?: string | null
+          cancelled_by?: string | null
+          contract_id: string
+          created_at?: string
+          created_by?: string | null
+          effective_month: string
+          id?: string
+          kind?: string
+          new_value: number
+          notes?: string | null
+          percent?: number | null
+          previous_value: number
+          signature_hash?: string | null
+          signed_at?: string | null
+          signed_by_name?: string | null
+          status?: string
+        }
+        Update: {
+          addendum_number?: number
+          applied_to_contract?: boolean
+          attachment_id?: string | null
+          cancel_reason?: string | null
+          cancelled_at?: string | null
+          cancelled_by?: string | null
+          contract_id?: string
+          created_at?: string
+          created_by?: string | null
+          effective_month?: string
+          id?: string
+          kind?: string
+          new_value?: number
+          notes?: string | null
+          percent?: number | null
+          previous_value?: number
+          signature_hash?: string | null
+          signed_at?: string | null
+          signed_by_name?: string | null
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "contract_addenda_attachment_id_fkey"
+            columns: ["attachment_id"]
+            isOneToOne: false
+            referencedRelation: "contract_attachments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contract_addenda_contract_id_fkey"
+            columns: ["contract_id"]
+            isOneToOne: false
+            referencedRelation: "contracts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       contract_attachments: {
         Row: {
           contract_id: string | null
@@ -221,6 +306,7 @@ export type Database = {
           file_name: string
           file_path: string
           id: string
+          kind: string
           mime_type: string | null
           professional_id: string
           size_bytes: number | null
@@ -233,6 +319,7 @@ export type Database = {
           file_name: string
           file_path: string
           id?: string
+          kind?: string
           mime_type?: string | null
           professional_id: string
           size_bytes?: number | null
@@ -244,6 +331,7 @@ export type Database = {
           file_name?: string
           file_path?: string
           id?: string
+          kind?: string
           mime_type?: string | null
           professional_id?: string
           size_bytes?: number | null
@@ -1335,12 +1423,25 @@ export type Database = {
         }
         Returns: Json
       }
+      cancel_contract_addendum: {
+        Args: { _addendum_id: string; _reason?: string }
+        Returns: Json
+      }
       cancel_receivable: {
         Args: { _cancel_type: string; _reason: string; _receivable_id: string }
         Returns: Json
       }
       clinic_today: { Args: Record<PropertyKey, never>; Returns: string }
       contract_delete_impact: { Args: { _contract_id: string }; Returns: Json }
+      create_contract_addendum: {
+        Args: {
+          _contract_id: string
+          _effective_month: string
+          _new_value: number
+          _notes?: string
+        }
+        Returns: Json
+      }
       delete_contract: { Args: { _contract_id: string }; Returns: Json }
       ensure_owner_access: { Args: Record<PropertyKey, never>; Returns: Json }
       flag_non_renewal: {

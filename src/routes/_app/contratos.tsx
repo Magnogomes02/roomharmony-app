@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Pencil, FileText, Paperclip, Download, Trash2, Search, FileDown, X, AlertTriangle, Ban, CalendarClock, CalendarX, CalendarPlus } from "lucide-react";
+import { Plus, Pencil, FileText, Paperclip, Download, Trash2, Search, FileDown, X, AlertTriangle, Ban, CalendarClock, CalendarX, CalendarPlus, TrendingUp } from "lucide-react";
 import { add, addDays, differenceInCalendarDays, intervalToDuration, startOfDay, subDays } from "date-fns";
-import { generateContractPdf } from "@/lib/contractPdf";
+import { generateContractPdf, type ContractPdfData } from "@/lib/contractPdf";
+import { ContractAddendumDialog } from "@/components/ContractAddendumDialog";
 import {
   formatDateOnlyBR,
   dateOnlyToLocalNoonISOString,
@@ -97,6 +98,7 @@ interface Attachment {
   id: string; professional_id: string; contract_id: string | null;
   file_name: string; file_path: string; mime_type: string | null;
   size_bytes: number | null; created_at: string;
+  kind?: string;
 }
 
 const emptyForm = {
@@ -139,6 +141,8 @@ function plural(n: number, singular: string, pluralForm: string) {
 /** Janela, em dias, em que o gestor é chamado a decidir sobre a renovação. */
 const RENEWAL_WINDOW_DAYS = 30;
 
+interface PendingAddendum { effective_month: string; new_value: number }
+
 type RenewalInfo =
   | { kind: "pendente"; days: number }
   | { kind: "atrasado"; days: number }
@@ -169,17 +173,20 @@ const chipBase =
 
 /** Selos de renovação e de agenda pendente, exibidos sob a vigência do contrato. */
 function RenewalChips({
-  contract, canEdit, agendaBusy, onDecide, onGenerateAgenda,
+  contract, canEdit, agendaBusy, pendingAddendum, onDecide, onGenerateAgenda, onOpenAddendum,
 }: {
   contract: Contract;
   canEdit: boolean;
   agendaBusy: boolean;
+  pendingAddendum?: PendingAddendum;
   onDecide: () => void;
   onGenerateAgenda: () => void;
+  onOpenAddendum: () => void;
 }) {
   const info = getRenewalInfo(contract);
   const showAgenda = contract.status === "ativo" && contract.agenda_pending;
-  if (!info && !showAgenda) return null;
+  const showAddendum = contract.status === "ativo" && !!pendingAddendum;
+  if (!info && !showAgenda && !showAddendum) return null;
 
   const tone =
     info?.kind === "nao_renova"
@@ -195,6 +202,25 @@ function RenewalChips({
 
   return (
     <div className="mt-1.5 flex flex-wrap gap-1.5">
+      {showAddendum && pendingAddendum && (() => {
+        const [y, m] = pendingAddendum.effective_month.split("-").map(Number);
+        const label = `Reajuste em ${new Date(y, (m || 1) - 1, 1).toLocaleDateString("pt-BR", { month: "short", year: "numeric" }).replace(".", "")}`;
+        const hint = `Reajuste programado para ${Number(pendingAddendum.new_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}. Clique para ver o aditivo.`;
+        return canEdit ? (
+          <button
+            type="button" onClick={onOpenAddendum} title={hint}
+            className={cn(chipBase, "border-border bg-secondary text-foreground cursor-pointer hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring")}
+          >
+            <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {label}
+          </button>
+        ) : (
+          <span className={cn(chipBase, "border-border bg-secondary text-foreground")} title={hint}>
+            <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {label}
+          </span>
+        );
+      })()}
       {info && (canEdit ? (
         <button
           type="button"
@@ -348,6 +374,9 @@ function ContratosPage() {
   const [renewReason, setRenewReason] = useState("");
   const [renewSaving, setRenewSaving] = useState(false);
   const [agendaBusyId, setAgendaBusyId] = useState<string | null>(null);
+  const [addendumContract, setAddendumContract] = useState<Contract | null>(null);
+  const [addendumInitialMonth, setAddendumInitialMonth] = useState<string | null>(null);
+  const [pendingAddenda, setPendingAddenda] = useState<Map<string, PendingAddendum>>(new Map());
 
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachContract, setAttachContract] = useState<Contract | null>(null);
@@ -367,11 +396,13 @@ function ContratosPage() {
 
   async function load() {
     setLoading(true);
-    const [c, p, r, sch] = await Promise.all([
+    const [c, p, r, sch, ad] = await Promise.all([
       supabase.from("contracts").select("*").order("created_at", { ascending: false }),
       supabase.from("professionals").select("id,full_name,cpf,registry,specialty,email,phone,address").eq("active", true).order("full_name"),
       supabase.from("rooms").select("id,name,active").order("name"),
       supabase.from("contract_schedules").select("id,contract_id,room_id,weekday,start_time,end_time"),
+      supabase.from("contract_addenda").select("contract_id,effective_month,new_value")
+        .eq("applied_to_contract", false).neq("status", "cancelado"),
     ]);
     if (c.error) toast.error("Erro ao carregar contratos", { description: c.error.message });
     const profs = (p.data as Professional[]) ?? [];
@@ -383,6 +414,10 @@ function ContratosPage() {
       schedules: schedList.filter((s) => s.contract_id === ct.id),
     }));
     setContracts(enriched);
+    // Se a tabela de aditivos ainda não existir, a lista segue sem os selos de reajuste.
+    setPendingAddenda(new Map(
+      ((ad.data ?? []) as Array<PendingAddendum & { contract_id: string }>).map((a) => [a.contract_id, a]),
+    ));
     setProfessionals(profs);
     setRooms(rms);
     setLoading(false);
@@ -627,6 +662,39 @@ function ContratosPage() {
     } finally {
       setCancelling(false);
     }
+  }
+
+  /** Dados do contrato para os PDFs (mesmos do botão "Baixar PDF"). */
+  function contractPdfData(c: Contract): ContractPdfData | null {
+    if (!c.professional) return null;
+    const firstRoomId = c.schedules?.[0]?.room_id;
+    const roomName = firstRoomId ? (roomMap.get(firstRoomId)?.name ?? "—") : "—";
+    const summary = summarizeSchedules(c.schedules);
+    return {
+      professional: c.professional,
+      room: { name: summary !== "—" ? summary : roomName },
+      start_date: c.start_date, end_date: c.end_date,
+      monthly_value: Number(c.monthly_value),
+      extra_clauses: c.extra_clauses, notes: c.notes,
+      locador_name: c.locador_name, signed_by_name: c.signed_by_name,
+      signed_at: c.signed_at,
+      template_id: c.template_id,
+      due_day: c.due_day,
+      schedules_summary: summary,
+      schedules_detail: detailSchedules(c.schedules),
+    };
+  }
+
+  function openAddendum(c: Contract, month?: string) {
+    setAddendumInitialMonth(month ?? null);
+    setAddendumContract(c);
+  }
+
+  /** Primeiro mês da renovação (mês seguinte ao fim do contrato), como YYYY-MM-01. */
+  function renewalStartMonth(c: Contract): string | undefined {
+    if (!c.end_date) return undefined;
+    const next = addDays(parseDateOnlyLocal(c.end_date), 1);
+    return toDateOnlyString(new Date(next.getFullYear(), next.getMonth(), 1));
   }
 
   async function openRenewal(c: Contract) {
@@ -1375,8 +1443,10 @@ function ContratosPage() {
                         contract={c}
                         canEdit={canEdit}
                         agendaBusy={agendaBusyId === c.id}
+                        pendingAddendum={pendingAddenda.get(c.id)}
                         onDecide={() => openRenewal(c)}
                         onGenerateAgenda={() => generateAgenda(c)}
+                        onOpenAddendum={() => openAddendum(c)}
                       />
                     </TableCell>
                     <TableCell>
@@ -1424,6 +1494,14 @@ function ContratosPage() {
                         <Button size="icon" variant="ghost" onClick={() => openAttachments(c)} title="Anexos">
                           <Paperclip className="h-4 w-4" />
                         </Button>
+                        {canEdit && c.status === "ativo" && (
+                          <Button
+                            size="icon" variant="ghost" onClick={() => openAddendum(c)}
+                            title="Aditivo de reajuste" aria-label="Aditivo de reajuste"
+                          >
+                            <TrendingUp className="h-4 w-4" />
+                          </Button>
+                        )}
                         {canEdit && (
                           <Button size="icon" variant="ghost" onClick={() => openEdit(c)} title="Editar">
                             <Pencil className="h-4 w-4" />
@@ -2095,6 +2173,30 @@ function ContratosPage() {
                           ? <>Sem decisão até o vencimento, o contrato renova sozinho por <strong>{renewPreview.termLabel}</strong>, até <strong>{formatDateOnlyBR(renewPreview.newEnd)}</strong>, com o mesmo valor ({value}) e a mesma grade de horários.</>
                           : <>Sem decisão até o vencimento, o contrato renova sozinho pelo mesmo prazo, com o mesmo valor ({value}) e a mesma grade de horários.</>}
                     </p>
+                    {info?.kind !== "atrasado" && (
+                      <div className="rounded-lg border bg-muted/40 p-3">
+                        {pendingAddenda.get(renewTarget.id) ? (
+                          <p>
+                            <strong>Reajuste programado:</strong>{" "}
+                            {Number(pendingAddenda.get(renewTarget.id)!.new_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}{" "}
+                            a partir de {formatDateOnlyBR(pendingAddenda.get(renewTarget.id)!.effective_month)}.
+                          </p>
+                        ) : (
+                          <p className="text-muted-foreground">Sem reajuste programado: a renovação mantém o valor atual.</p>
+                        )}
+                        <Button
+                          type="button" size="sm" variant="outline" className="mt-2"
+                          onClick={() => {
+                            const target = renewTarget;
+                            setRenewTarget(null);
+                            openAddendum(target, renewalStartMonth(target));
+                          }}
+                        >
+                          <TrendingUp className="mr-2 h-4 w-4" />
+                          {pendingAddenda.get(renewTarget.id) ? "Ver aditivo de reajuste" : "Programar reajuste para a renovação"}
+                        </Button>
+                      </div>
+                    )}
                     <div className="space-y-2">
                       <Label htmlFor="renew-reason">Motivo da não renovação (opcional)</Label>
                       <Textarea
@@ -2130,6 +2232,22 @@ function ContratosPage() {
           })()}
         </DialogContent>
       </Dialog>
+
+      {/* Aditivo de reajuste */}
+      <ContractAddendumDialog
+        contract={addendumContract && addendumContract.professional ? {
+          id: addendumContract.id,
+          professional_id: addendumContract.professional_id,
+          professional_name: addendumContract.professional.full_name,
+          monthly_value: Number(addendumContract.monthly_value),
+          start_date: addendumContract.start_date,
+          end_date: addendumContract.end_date,
+        } : null}
+        initialMonth={addendumInitialMonth}
+        buildPdfData={() => (addendumContract ? contractPdfData(addendumContract) : null)}
+        onOpenChange={(o) => { if (!o) setAddendumContract(null); }}
+        onChanged={() => { void load(); }}
+      />
 
       {/* Attachments dialog */}
       <Dialog open={attachOpen} onOpenChange={setAttachOpen}>
@@ -2167,7 +2285,10 @@ function ContratosPage() {
                   <TableRow><TableCell colSpan={3} className="py-6 text-center text-muted-foreground">Nenhum anexo.</TableCell></TableRow>
                 ) : attachmentSort.apply(attachments).map((a) => (
                   <TableRow key={a.id}>
-                    <TableCell className="font-medium">{a.file_name}</TableCell>
+                    <TableCell className="font-medium">
+                      {a.file_name}
+                      {a.kind === "aditivo" && <Badge variant="secondary" className="ml-2">Aditivo</Badge>}
+                    </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {new Date(a.created_at).toLocaleString("pt-BR")}
                     </TableCell>
