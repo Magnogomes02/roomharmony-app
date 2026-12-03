@@ -7,6 +7,10 @@ export interface ScheduleRow {
   room_id: string;
   start_time: string; // HH:mm
   end_time: string;   // HH:mm
+  /** Primeiro dia em que o horário vale (horários incluídos por aditivo). Vazio = desde o início do contrato. */
+  valid_from?: string | null;
+  /** Aditivo que incluiu o horário, quando houver. */
+  addendum_id?: string | null;
 }
 
 export interface ContractGenInput {
@@ -60,6 +64,7 @@ export async function planContractBookings(input: ContractGenInput): Promise<Gen
     const weekday = d.getDay();
     for (const s of input.schedules) {
       if (s.weekday !== weekday) continue;
+      if (s.valid_from && d < startOfDay(parseISO(s.valid_from))) continue;
       occurrences.push({
         schedule: s,
         start: fromTimeStr(d, s.start_time.slice(0, 5)),

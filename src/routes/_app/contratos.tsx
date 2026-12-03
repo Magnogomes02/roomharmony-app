@@ -400,7 +400,7 @@ function ContratosPage() {
       supabase.from("contracts").select("*").order("created_at", { ascending: false }),
       supabase.from("professionals").select("id,full_name,cpf,registry,specialty,email,phone,address").eq("active", true).order("full_name"),
       supabase.from("rooms").select("id,name,active").order("name"),
-      supabase.from("contract_schedules").select("id,contract_id,room_id,weekday,start_time,end_time"),
+      supabase.from("contract_schedules").select("*"),
       supabase.from("contract_addenda").select("contract_id,effective_month,new_value")
         .eq("applied_to_contract", false).neq("status", "cancelado"),
     ]);
@@ -536,6 +536,7 @@ function ContratosPage() {
       return {
         id: s.id, weekday: s.weekday, room_id: s.room_id,
         start_time: start, end_time: end,
+        valid_from: s.valid_from ?? null, addendum_id: s.addendum_id ?? null,
         _mode: shift ? "turno" : "horario",
         _shift: shift ?? undefined,
       } as LocalSchedule;
@@ -878,6 +879,9 @@ function ContratosPage() {
       weekday: s.weekday,
       start_time: s.start_time,
       end_time: s.end_time,
+      // só envia a vigência quando existe, para não depender da coluna em contratos sem aditivo
+      ...(s.valid_from ? { valid_from: s.valid_from } : {}),
+      ...(s.addendum_id ? { addendum_id: s.addendum_id } : {}),
     }));
     const { error } = await supabase.from("contract_schedules").insert(rows);
     if (error) throw error;
@@ -1238,10 +1242,15 @@ function ContratosPage() {
     return list.map((s) => {
       const room = roomMap.get(s.room_id)?.name ?? "Sala";
       const day = WEEKDAY_LABELS[s.weekday];
-      return `${day} - ${s.start_time.slice(0, 5)} às ${s.end_time.slice(0, 5)} - ${room}`;
+      const from = s.valid_from ? ` (a partir de ${formatDateOnlyBR(s.valid_from)})` : "";
+      return `${day} - ${s.start_time.slice(0, 5)} às ${s.end_time.slice(0, 5)} - ${room}${from}`;
     }).join("\n");
   }
 
+
+  const addendumLive = addendumContract
+    ? (contracts.find((x) => x.id === addendumContract.id) ?? addendumContract)
+    : null;
 
   return (
     <div className="space-y-6">
@@ -1497,7 +1506,7 @@ function ContratosPage() {
                         {canEdit && c.status === "ativo" && (
                           <Button
                             size="icon" variant="ghost" onClick={() => openAddendum(c)}
-                            title="Aditivo de reajuste" aria-label="Aditivo de reajuste"
+                            title="Aditivo contratual (reajuste, turnos e salas)" aria-label="Aditivo contratual"
                           >
                             <TrendingUp className="h-4 w-4" />
                           </Button>
@@ -1581,6 +1590,17 @@ function ContratosPage() {
                 </div>
               )}
             </section>
+
+            {editing?.status === "ativo" && (
+              <div role="note" className="flex items-start gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+                <TrendingUp className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <p>
+                  <strong>Contrato ativo.</strong> Para mudar o valor mensal ou incluir horários e salas, use o
+                  <strong> aditivo</strong> (ícone de gráfico na lista de contratos): ele registra a alteração,
+                  atualiza os recebíveis e gera o documento. Editar aqui muda o contrato sem deixar esse registro.
+                </p>
+              </div>
+            )}
 
             {/* Grade de horários */}
             <section className="space-y-3">
@@ -2235,16 +2255,19 @@ function ContratosPage() {
 
       {/* Aditivo de reajuste */}
       <ContractAddendumDialog
-        contract={addendumContract && addendumContract.professional ? {
-          id: addendumContract.id,
-          professional_id: addendumContract.professional_id,
-          professional_name: addendumContract.professional.full_name,
-          monthly_value: Number(addendumContract.monthly_value),
-          start_date: addendumContract.start_date,
-          end_date: addendumContract.end_date,
+        contract={addendumLive && addendumLive.professional ? {
+          id: addendumLive.id,
+          professional_id: addendumLive.professional_id,
+          professional_name: addendumLive.professional.full_name,
+          monthly_value: Number(addendumLive.monthly_value),
+          start_date: addendumLive.start_date,
+          end_date: addendumLive.end_date,
         } : null}
         initialMonth={addendumInitialMonth}
-        buildPdfData={() => (addendumContract ? contractPdfData(addendumContract) : null)}
+        existingSchedules={addendumLive?.schedules ?? []}
+        rooms={rooms}
+        shiftDefaults={shiftDefs}
+        buildPdfData={() => (addendumLive ? contractPdfData(addendumLive) : null)}
         onOpenChange={(o) => { if (!o) setAddendumContract(null); }}
         onChanged={() => { void load(); }}
       />

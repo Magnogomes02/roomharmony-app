@@ -219,12 +219,14 @@ export type Database = {
           addendum_number: number
           applied_to_contract: boolean
           attachment_id: string | null
+          bookings_pending: boolean
           cancel_reason: string | null
           cancelled_at: string | null
           cancelled_by: string | null
           contract_id: string
           created_at: string
           created_by: string | null
+          effective_date: string | null
           effective_month: string
           id: string
           kind: string
@@ -232,6 +234,7 @@ export type Database = {
           notes: string | null
           percent: number | null
           previous_value: number
+          schedule_changes: Json | null
           signature_hash: string | null
           signed_at: string | null
           signed_by_name: string | null
@@ -242,12 +245,14 @@ export type Database = {
           addendum_number: number
           applied_to_contract?: boolean
           attachment_id?: string | null
+          bookings_pending?: boolean
           cancel_reason?: string | null
           cancelled_at?: string | null
           cancelled_by?: string | null
           contract_id: string
           created_at?: string
           created_by?: string | null
+          effective_date?: string | null
           effective_month: string
           id?: string
           kind?: string
@@ -255,6 +260,7 @@ export type Database = {
           notes?: string | null
           percent?: number | null
           previous_value: number
+          schedule_changes?: Json | null
           signature_hash?: string | null
           signed_at?: string | null
           signed_by_name?: string | null
@@ -264,12 +270,14 @@ export type Database = {
           addendum_number?: number
           applied_to_contract?: boolean
           attachment_id?: string | null
+          bookings_pending?: boolean
           cancel_reason?: string | null
           cancelled_at?: string | null
           cancelled_by?: string | null
           contract_id?: string
           created_at?: string
           created_by?: string | null
+          effective_date?: string | null
           effective_month?: string
           id?: string
           kind?: string
@@ -277,6 +285,7 @@ export type Database = {
           notes?: string | null
           percent?: number | null
           previous_value?: number
+          schedule_changes?: Json | null
           signature_hash?: string | null
           signed_at?: string | null
           signed_by_name?: string | null
@@ -385,31 +394,37 @@ export type Database = {
       }
       contract_schedules: {
         Row: {
+          addendum_id: string | null
           contract_id: string
           created_at: string
           end_time: string
           id: string
           room_id: string
           start_time: string
+          valid_from: string | null
           weekday: number
         }
         ComputedFields: never
         Insert: {
+          addendum_id?: string | null
           contract_id: string
           created_at?: string
           end_time: string
           id?: string
           room_id: string
           start_time: string
+          valid_from?: string | null
           weekday: number
         }
         Update: {
+          addendum_id?: string | null
           contract_id?: string
           created_at?: string
           end_time?: string
           id?: string
           room_id?: string
           start_time?: string
+          valid_from?: string | null
           weekday?: number
         }
         Relationships: [
@@ -1433,6 +1448,16 @@ export type Database = {
       }
       clinic_today: { Args: Record<PropertyKey, never>; Returns: string }
       contract_delete_impact: { Args: { _contract_id: string }; Returns: Json }
+      create_contract_schedule_addendum: {
+        Args: {
+          _contract_id: string
+          _effective_date: string
+          _new_value?: number
+          _notes?: string
+          _rows: Json
+        }
+        Returns: Json
+      }
       create_contract_addendum: {
         Args: {
           _contract_id: string
