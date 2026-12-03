@@ -20,6 +20,7 @@ export type Database = {
           created_at: string
           email: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           created_at?: string
@@ -42,6 +43,7 @@ export type Database = {
           id: string
           metadata: Json | null
         }
+        ComputedFields: never
         Insert: {
           action: string
           actor_id?: string | null
@@ -74,6 +76,7 @@ export type Database = {
           room_id: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           booking_id_a: string
           booking_id_b: string
@@ -138,6 +141,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           avulso_amount?: number | null
           avulso_paid_at?: string | null
@@ -222,6 +226,7 @@ export type Database = {
           size_bytes: number | null
           uploaded_by: string | null
         }
+        ComputedFields: never
         Insert: {
           contract_id?: string | null
           created_at?: string
@@ -256,6 +261,7 @@ export type Database = {
           start_time: string
           weekday: number
         }
+        ComputedFields: never
         Insert: {
           contract_id: string
           created_at?: string
@@ -320,6 +326,7 @@ export type Database = {
           termination_fee_receivable_id: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           cancel_effective_month?: string | null
           cancel_reason?: string | null
@@ -416,6 +423,7 @@ export type Database = {
           status: string
           target_item_id: string | null
         }
+        ComputedFields: never
         Insert: {
           amount: number
           applied_at?: string | null
@@ -460,6 +468,7 @@ export type Database = {
           status: string
           subject: string | null
         }
+        ComputedFields: never
         Insert: {
           channel: string
           created_at?: string
@@ -499,6 +508,7 @@ export type Database = {
           total_amount: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           category?: string | null
           created_at?: string
@@ -544,6 +554,7 @@ export type Database = {
           reversed_by: string | null
           status: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           created_at?: string
@@ -612,6 +623,7 @@ export type Database = {
           supplier: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount_due: number
           amount_paid?: number
@@ -701,6 +713,7 @@ export type Database = {
           updated_at: string
           uploaded_by: string | null
         }
+        ComputedFields: never
         Insert: {
           category?: string | null
           created_at?: string
@@ -753,6 +766,7 @@ export type Database = {
           specialty: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           address?: string | null
@@ -794,6 +808,7 @@ export type Database = {
           professional_id: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email?: string | null
@@ -828,6 +843,7 @@ export type Database = {
           reversed_by: string | null
           status: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           attachment_path?: string | null
@@ -907,6 +923,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount_due: number
           amount_paid: number
@@ -1007,6 +1024,7 @@ export type Database = {
           receivable_id: string
           room_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1065,6 +1083,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount_due?: number
           amount_paid?: number | null
@@ -1164,6 +1183,7 @@ export type Database = {
           sort_order: number | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           capacity?: number
@@ -1194,21 +1214,22 @@ export type Database = {
           key: string
           updated_at: string
           updated_by: string | null
-          value: Json
+          value: NonNullable<Json>
         }
+        ComputedFields: never
         Insert: {
           id?: string
           key: string
           updated_at?: string
           updated_by?: string | null
-          value: Json
+          value: NonNullable<Json>
         }
         Update: {
           id?: string
           key?: string
           updated_at?: string
           updated_by?: string | null
-          value?: Json
+          value?: NonNullable<Json>
         }
         Relationships: []
       }
@@ -1219,6 +1240,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1252,10 +1274,10 @@ export type Database = {
         Args: { _cancel_type: string; _reason: string; _receivable_id: string }
         Returns: Json
       }
-      clinic_today: { Args: never; Returns: string }
+      clinic_today: { Args: Record<PropertyKey, never>; Returns: string }
       contract_delete_impact: { Args: { _contract_id: string }; Returns: Json }
       delete_contract: { Args: { _contract_id: string }; Returns: Json }
-      ensure_owner_access: { Args: never; Returns: Json }
+      ensure_owner_access: { Args: Record<PropertyKey, never>; Returns: Json }
       generate_contract_receivables: {
         Args: { _contract_id: string }
         Returns: number
@@ -1267,8 +1289,11 @@ export type Database = {
         }
         Returns: boolean
       }
-      is_owner_admin: { Args: never; Returns: boolean }
-      mark_overdue_receivables: { Args: never; Returns: number }
+      is_owner_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      mark_overdue_receivables: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       receivable_effective_status: {
         Args: {
           _amount_due: number
@@ -1302,7 +1327,7 @@ export type Database = {
         }
         Returns: Json
       }
-      require_gestor: { Args: never; Returns: undefined }
+      require_gestor: { Args: Record<PropertyKey, never>; Returns: undefined }
       reverse_receivable_payment: {
         Args: { _payment_id: string; _reason: string }
         Returns: Json
