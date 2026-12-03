@@ -1,0 +1,291 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useMemo, useRef, useState } from "react";
+import { CheckCircle2, Download, Eraser, ShieldCheck } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { SignaturePad, type SignaturePadHandle } from "@/components/SignaturePad";
+import { renderSnapshotPdf, snapshotToBlocks, type PdfRun, type SignatureSnapshot } from "@/lib/contractPdf";
+import { openSignatureSession, submitSignature } from "@/lib/signature.functions";
+
+export const Route = createFileRoute("/assinar/$token")({
+  head: () => ({
+    meta: [
+      { title: "Assinatura de documento" },
+      // o endereço contém o código de acesso: não indexar nem repassar a outros sites
+      { name: "robots", content: "noindex, nofollow" },
+      { name: "referrer", content: "no-referrer" },
+    ],
+  }),
+  component: SignaturePage,
+});
+
+type Step = "cpf" | "read" | "sign" | "done" | "blocked";
+
+function maskCpf(v: string): string {
+  const d = v.replace(/\D/g, "").slice(0, 11);
+  const p = [d.slice(0, 3), d.slice(3, 6), d.slice(6, 9), d.slice(9, 11)];
+  if (d.length <= 3) return p[0];
+  if (d.length <= 6) return `${p[0]}.${p[1]}`;
+  if (d.length <= 9) return `${p[0]}.${p[1]}.${p[2]}`;
+  return `${p[0]}.${p[1]}.${p[2]}-${p[3]}`;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onloadend = () => {
+      const s = String(r.result ?? "");
+      resolve(s.slice(s.indexOf(",") + 1));
+    };
+    r.onerror = () => reject(new Error("Não foi possível ler o arquivo."));
+    r.readAsDataURL(blob);
+  });
+}
+
+function Runs({ runs }: { runs?: PdfRun[] }) {
+  return (
+    <>
+      {(runs ?? []).map((r, i) => (
+        <span
+          key={i}
+          className={[r.bold ? "font-semibold" : "", r.italic ? "italic" : "", r.underline ? "underline" : ""].join(" ")}
+        >
+          {r.text}
+        </span>
+      ))}
+    </>
+  );
+}
+
+function DocumentBody({ snapshot }: { snapshot: SignatureSnapshot }) {
+  const blocks = useMemo(() => snapshotToBlocks(snapshot), [snapshot]);
+  return (
+    <div className="space-y-3 text-[0.95rem] leading-relaxed">
+      <h2 className="text-center font-serif text-xl">{snapshot.title}</h2>
+      {blocks.map((b, i) => {
+        const align = b.align === "center" ? "text-center" : b.align === "right" ? "text-right" : b.align === "justify" ? "text-justify" : "";
+        if (b.kind === "heading") {
+          return <h3 key={i} className={`font-serif text-lg ${align}`}><Runs runs={b.runs} /></h3>;
+        }
+        if (b.kind === "para") {
+          return <p key={i} className={`whitespace-pre-line ${align}`}><Runs runs={b.runs} /></p>;
+        }
+        if (b.kind === "list") {
+          const Tag = b.listOrdered ? "ol" : "ul";
+          return (
+            <Tag key={i} className={`ml-5 space-y-1 ${b.listOrdered ? "list-decimal" : "list-disc"}`}>
+              {(b.items ?? []).map((it, j) => <li key={j}><Runs runs={it} /></li>)}
+            </Tag>
+          );
+        }
+        if (b.kind === "hr") return <hr key={i} className="border-border" />;
+        return null; // blocos de assinatura e quebras de página não aparecem na leitura
+      })}
+    </div>
+  );
+}
+
+function SignaturePage() {
+  const { token } = Route.useParams();
+  const [step, setStep] = useState<Step>("cpf");
+  const [cpf, setCpf] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [snapshot, setSnapshot] = useState<SignatureSnapshot | null>(null);
+  const [signerName, setSignerName] = useState("");
+  const [documentType, setDocumentType] = useState<"contrato" | "aditivo">("contrato");
+  const [agree, setAgree] = useState(false);
+  const [hasInk, setHasInk] = useState(false);
+  const [finalFile, setFinalFile] = useState<{ blob: Blob; fileName: string } | null>(null);
+  const pad = useRef<SignaturePadHandle>(null);
+
+  const docLabel = documentType === "aditivo" ? "aditivo" : "contrato";
+  const clinic = snapshot?.branding.clinic_name?.trim();
+
+  async function unlock(e: React.FormEvent) {
+    e.preventDefault();
+    if (cpf.replace(/\D/g, "").length !== 11) { setError("Informe os 11 números do CPF."); return; }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await openSignatureSession({ data: { token, cpf } });
+      if (!res.ok) {
+        setError(res.message);
+        // erro passageiro ou CPF errado: continua na mesma tela para tentar de novo
+        if (res.code !== "cpf_mismatch" && res.code !== "server" && res.code !== "invalid") setStep("blocked");
+        return;
+      }
+      setSnapshot(res.snapshot);
+      setSignerName(res.signerName);
+      setDocumentType(res.documentType);
+      setStep("read");
+    } catch {
+      setError("Não foi possível conferir agora. Verifique a conexão e tente de novo.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sign() {
+    if (!snapshot) return;
+    const img = pad.current?.toImage();
+    if (!img) { setError("Faça a sua assinatura no quadro."); return; }
+    if (!agree) { setError("Marque que leu e concorda com o documento."); return; }
+    setBusy(true);
+    setError(null);
+    try {
+      const file = await renderSnapshotPdf(snapshot, { locatarioSignature: img });
+      const pdfBase64 = await blobToBase64(file.blob);
+      const res = await submitSignature({ data: { token, cpf, pdfBase64 } });
+      if (!res.ok) {
+        setError(res.message);
+        if (res.code !== "cpf_mismatch" && res.code !== "server" && res.code !== "invalid") setStep("blocked");
+        return;
+      }
+      setFinalFile(file);
+      setStep("done");
+    } catch {
+      setError("Não foi possível enviar agora. Verifique a conexão e tente de novo; a sua assinatura não foi perdida.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function downloadCopy() {
+    if (!finalFile) return;
+    const url = URL.createObjectURL(finalFile.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = finalFile.fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+
+  return (
+    <div className="min-h-screen bg-background">
+      <main className="mx-auto w-full max-w-xl px-4 py-6 sm:py-10">
+        <header className="mb-6 flex items-center gap-2">
+          <ShieldCheck className="h-5 w-5 text-primary-ink" aria-hidden="true" />
+          <p className="font-serif text-lg">{clinic || "Assinatura de documento"}</p>
+        </header>
+
+        {step === "cpf" && (
+          <Card>
+            <CardContent className="space-y-5 p-5 sm:p-6">
+              <div className="space-y-1">
+                <h1 className="font-serif text-2xl">Assinar documento</h1>
+                <p className="text-sm text-muted-foreground">
+                  Para ler e assinar, confirme o seu CPF. É o mesmo que está no seu cadastro na clínica.
+                </p>
+              </div>
+              <form onSubmit={unlock} className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="cpf">CPF</Label>
+                  <Input
+                    id="cpf" value={cpf} onChange={(e) => setCpf(maskCpf(e.target.value))}
+                    inputMode="numeric" autoComplete="off" placeholder="000.000.000-00"
+                    className="h-12 text-lg" aria-describedby={error ? "cpf-error" : undefined}
+                  />
+                </div>
+                {error && <p id="cpf-error" role="alert" className="text-sm text-destructive">{error}</p>}
+                <Button type="submit" size="lg" className="h-12 w-full" disabled={busy}>
+                  {busy ? "Conferindo..." : "Continuar"}
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+        )}
+
+        {step === "read" && snapshot && (
+          <div className="space-y-4">
+            <Card>
+              <CardContent className="p-5 sm:p-6">
+                <DocumentBody snapshot={snapshot} />
+              </CardContent>
+            </Card>
+            <Button size="lg" className="h-12 w-full" onClick={() => { setError(null); setStep("sign"); }}>
+              Li o documento, quero assinar
+            </Button>
+          </div>
+        )}
+
+        {step === "sign" && snapshot && (
+          <Card>
+            <CardContent className="space-y-5 p-5 sm:p-6">
+              <div className="space-y-1">
+                <h1 className="font-serif text-2xl">Sua assinatura</h1>
+                <p className="text-sm text-muted-foreground">
+                  Assinando o {docLabel} como <strong className="text-foreground">{signerName}</strong>.
+                  Use o dedo para assinar no quadro abaixo.
+                </p>
+              </div>
+
+              <div>
+                <div className="overflow-hidden rounded-lg border-2 border-dashed border-border bg-card">
+                  <SignaturePad ref={pad} onChange={setHasInk} height={200} />
+                </div>
+                <div className="mt-2 flex justify-end">
+                  <Button
+                    type="button" variant="outline" size="sm" className="max-md:min-h-10"
+                    onClick={() => pad.current?.clear()}
+                  >
+                    <Eraser className="mr-2 h-4 w-4" /> Limpar
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <Checkbox id="agree" checked={agree} onCheckedChange={(v) => setAgree(v === true)} className="mt-1" />
+                <Label htmlFor="agree" className="cursor-pointer text-sm font-normal leading-snug">
+                  Li o {docLabel} e concordo com o seu conteúdo. Entendo que esta assinatura eletrônica
+                  fica registrada com data, hora e dados do meu aparelho.
+                </Label>
+              </div>
+
+              {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Button type="button" variant="outline" size="lg" className="h-12" onClick={() => setStep("read")} disabled={busy}>
+                  Voltar ao documento
+                </Button>
+                <Button type="button" size="lg" className="h-12" onClick={sign} disabled={busy || !hasInk || !agree}>
+                  {busy ? "Enviando..." : "Assinar e enviar"}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {step === "done" && (
+          <Card>
+            <CardContent className="space-y-4 p-5 text-center sm:p-6">
+              <CheckCircle2 className="mx-auto h-10 w-10 text-success-ink" aria-hidden="true" />
+              <h1 className="font-serif text-2xl">Documento assinado</h1>
+              <p className="text-sm text-muted-foreground">
+                Pronto, {signerName.split(" ")[0]}. O {docLabel} foi assinado e enviado à clínica.
+                Você pode guardar uma cópia em PDF.
+              </p>
+              <Button size="lg" className="h-12 w-full" onClick={downloadCopy}>
+                <Download className="mr-2 h-4 w-4" /> Baixar uma cópia (PDF)
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
+        {step === "blocked" && (
+          <Card>
+            <CardContent className="space-y-3 p-5 sm:p-6">
+              <h1 className="font-serif text-2xl">Não foi possível continuar</h1>
+              <p role="alert" className="text-sm">{error}</p>
+            </CardContent>
+          </Card>
+        )}
+      </main>
+    </div>
+  );
+}

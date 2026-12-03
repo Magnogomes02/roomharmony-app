@@ -9,72 +9,43 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
-import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
-import { Route as AppAuditoriaRouteImport } from './routes/_app/auditoria'
-import { Route as AppCalendarioRouteImport } from './routes/_app/calendario'
-import { Route as AppConflitosRouteImport } from './routes/_app/conflitos'
-import { Route as AppContratosRouteImport } from './routes/_app/contratos'
-import { Route as AppDashboardRouteImport } from './routes/_app/dashboard'
-import { Route as AppFinanceiroRouteImport } from './routes/_app/financeiro'
-import { Route as AppPreferenciasRouteImport } from './routes/_app/preferencias'
-import { Route as AppProfissionaisRouteImport } from './routes/_app/profissionais'
-import { Route as AppRealocacaoRouteImport } from './routes/_app/realocacao'
+import { Route as AppRouteImport } from './routes/_app'
+import { Route as IndexRouteImport } from './routes/index'
+import { Route as AssinarTokenRouteImport } from './routes/assinar.$token'
 import { Route as AppSalasRouteImport } from './routes/_app/salas'
+import { Route as AppRealocacaoRouteImport } from './routes/_app/realocacao'
+import { Route as AppProfissionaisRouteImport } from './routes/_app/profissionais'
+import { Route as AppPreferenciasRouteImport } from './routes/_app/preferencias'
+import { Route as AppFinanceiroRouteImport } from './routes/_app/financeiro'
+import { Route as AppDashboardRouteImport } from './routes/_app/dashboard'
+import { Route as AppContratosRouteImport } from './routes/_app/contratos'
+import { Route as AppConflitosRouteImport } from './routes/_app/conflitos'
+import { Route as AppCalendarioRouteImport } from './routes/_app/calendario'
+import { Route as AppAuditoriaRouteImport } from './routes/_app/auditoria'
 
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AppRoute = AppRouteImport.update({
   id: '/_app',
   getParentRoute: () => rootRouteImport,
 } as any)
-const LoginRoute = LoginRouteImport.update({
-  id: '/login',
-  path: '/login',
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AppAuditoriaRoute = AppAuditoriaRouteImport.update({
-  id: '/auditoria',
-  path: '/auditoria',
-  getParentRoute: () => AppRoute,
+const AssinarTokenRoute = AssinarTokenRouteImport.update({
+  id: '/assinar/$token',
+  path: '/assinar/$token',
+  getParentRoute: () => rootRouteImport,
 } as any)
-const AppCalendarioRoute = AppCalendarioRouteImport.update({
-  id: '/calendario',
-  path: '/calendario',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppConflitosRoute = AppConflitosRouteImport.update({
-  id: '/conflitos',
-  path: '/conflitos',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppContratosRoute = AppContratosRouteImport.update({
-  id: '/contratos',
-  path: '/contratos',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppDashboardRoute = AppDashboardRouteImport.update({
-  id: '/dashboard',
-  path: '/dashboard',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppFinanceiroRoute = AppFinanceiroRouteImport.update({
-  id: '/financeiro',
-  path: '/financeiro',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppPreferenciasRoute = AppPreferenciasRouteImport.update({
-  id: '/preferencias',
-  path: '/preferencias',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppProfissionaisRoute = AppProfissionaisRouteImport.update({
-  id: '/profissionais',
-  path: '/profissionais',
+const AppSalasRoute = AppSalasRouteImport.update({
+  id: '/salas',
+  path: '/salas',
   getParentRoute: () => AppRoute,
 } as any)
 const AppRealocacaoRoute = AppRealocacaoRouteImport.update({
@@ -82,9 +53,44 @@ const AppRealocacaoRoute = AppRealocacaoRouteImport.update({
   path: '/realocacao',
   getParentRoute: () => AppRoute,
 } as any)
-const AppSalasRoute = AppSalasRouteImport.update({
-  id: '/salas',
-  path: '/salas',
+const AppProfissionaisRoute = AppProfissionaisRouteImport.update({
+  id: '/profissionais',
+  path: '/profissionais',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppPreferenciasRoute = AppPreferenciasRouteImport.update({
+  id: '/preferencias',
+  path: '/preferencias',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppFinanceiroRoute = AppFinanceiroRouteImport.update({
+  id: '/financeiro',
+  path: '/financeiro',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppDashboardRoute = AppDashboardRouteImport.update({
+  id: '/dashboard',
+  path: '/dashboard',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppContratosRoute = AppContratosRouteImport.update({
+  id: '/contratos',
+  path: '/contratos',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppConflitosRoute = AppConflitosRouteImport.update({
+  id: '/conflitos',
+  path: '/conflitos',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppCalendarioRoute = AppCalendarioRouteImport.update({
+  id: '/calendario',
+  path: '/calendario',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAuditoriaRoute = AppAuditoriaRouteImport.update({
+  id: '/auditoria',
+  path: '/auditoria',
   getParentRoute: () => AppRoute,
 } as any)
 
@@ -101,6 +107,7 @@ export interface FileRoutesByFullPath {
   '/profissionais': typeof AppProfissionaisRoute
   '/realocacao': typeof AppRealocacaoRoute
   '/salas': typeof AppSalasRoute
+  '/assinar/$token': typeof AssinarTokenRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -115,6 +122,7 @@ export interface FileRoutesByTo {
   '/profissionais': typeof AppProfissionaisRoute
   '/realocacao': typeof AppRealocacaoRoute
   '/salas': typeof AppSalasRoute
+  '/assinar/$token': typeof AssinarTokenRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -131,6 +139,7 @@ export interface FileRoutesById {
   '/_app/profissionais': typeof AppProfissionaisRoute
   '/_app/realocacao': typeof AppRealocacaoRoute
   '/_app/salas': typeof AppSalasRoute
+  '/assinar/$token': typeof AssinarTokenRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -147,6 +156,7 @@ export interface FileRouteTypes {
     | '/profissionais'
     | '/realocacao'
     | '/salas'
+    | '/assinar/$token'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -161,6 +171,7 @@ export interface FileRouteTypes {
     | '/profissionais'
     | '/realocacao'
     | '/salas'
+    | '/assinar/$token'
   id:
     | '__root__'
     | '/'
@@ -176,21 +187,23 @@ export interface FileRouteTypes {
     | '/_app/profissionais'
     | '/_app/realocacao'
     | '/_app/salas'
+    | '/assinar/$token'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AppRoute: typeof AppRouteWithChildren
   LoginRoute: typeof LoginRoute
+  AssinarTokenRoute: typeof AssinarTokenRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app': {
@@ -200,67 +213,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/login': {
-      id: '/login'
-      path: '/login'
-      fullPath: '/login'
-      preLoaderRoute: typeof LoginRouteImport
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/_app/auditoria': {
-      id: '/_app/auditoria'
-      path: '/auditoria'
-      fullPath: '/auditoria'
-      preLoaderRoute: typeof AppAuditoriaRouteImport
-      parentRoute: typeof AppRoute
+    '/assinar/$token': {
+      id: '/assinar/$token'
+      path: '/assinar/$token'
+      fullPath: '/assinar/$token'
+      preLoaderRoute: typeof AssinarTokenRouteImport
+      parentRoute: typeof rootRouteImport
     }
-    '/_app/calendario': {
-      id: '/_app/calendario'
-      path: '/calendario'
-      fullPath: '/calendario'
-      preLoaderRoute: typeof AppCalendarioRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/conflitos': {
-      id: '/_app/conflitos'
-      path: '/conflitos'
-      fullPath: '/conflitos'
-      preLoaderRoute: typeof AppConflitosRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/contratos': {
-      id: '/_app/contratos'
-      path: '/contratos'
-      fullPath: '/contratos'
-      preLoaderRoute: typeof AppContratosRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/dashboard': {
-      id: '/_app/dashboard'
-      path: '/dashboard'
-      fullPath: '/dashboard'
-      preLoaderRoute: typeof AppDashboardRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/financeiro': {
-      id: '/_app/financeiro'
-      path: '/financeiro'
-      fullPath: '/financeiro'
-      preLoaderRoute: typeof AppFinanceiroRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/preferencias': {
-      id: '/_app/preferencias'
-      path: '/preferencias'
-      fullPath: '/preferencias'
-      preLoaderRoute: typeof AppPreferenciasRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/profissionais': {
-      id: '/_app/profissionais'
-      path: '/profissionais'
-      fullPath: '/profissionais'
-      preLoaderRoute: typeof AppProfissionaisRouteImport
+    '/_app/salas': {
+      id: '/_app/salas'
+      path: '/salas'
+      fullPath: '/salas'
+      preLoaderRoute: typeof AppSalasRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/realocacao': {
@@ -270,11 +241,60 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppRealocacaoRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/salas': {
-      id: '/_app/salas'
-      path: '/salas'
-      fullPath: '/salas'
-      preLoaderRoute: typeof AppSalasRouteImport
+    '/_app/profissionais': {
+      id: '/_app/profissionais'
+      path: '/profissionais'
+      fullPath: '/profissionais'
+      preLoaderRoute: typeof AppProfissionaisRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/preferencias': {
+      id: '/_app/preferencias'
+      path: '/preferencias'
+      fullPath: '/preferencias'
+      preLoaderRoute: typeof AppPreferenciasRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/financeiro': {
+      id: '/_app/financeiro'
+      path: '/financeiro'
+      fullPath: '/financeiro'
+      preLoaderRoute: typeof AppFinanceiroRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/dashboard': {
+      id: '/_app/dashboard'
+      path: '/dashboard'
+      fullPath: '/dashboard'
+      preLoaderRoute: typeof AppDashboardRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/contratos': {
+      id: '/_app/contratos'
+      path: '/contratos'
+      fullPath: '/contratos'
+      preLoaderRoute: typeof AppContratosRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/conflitos': {
+      id: '/_app/conflitos'
+      path: '/conflitos'
+      fullPath: '/conflitos'
+      preLoaderRoute: typeof AppConflitosRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/calendario': {
+      id: '/_app/calendario'
+      path: '/calendario'
+      fullPath: '/calendario'
+      preLoaderRoute: typeof AppCalendarioRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/auditoria': {
+      id: '/_app/auditoria'
+      path: '/auditoria'
+      fullPath: '/auditoria'
+      preLoaderRoute: typeof AppAuditoriaRouteImport
       parentRoute: typeof AppRoute
     }
   }
@@ -312,6 +332,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AppRoute: AppRouteWithChildren,
   LoginRoute: LoginRoute,
+  AssinarTokenRoute: AssinarTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

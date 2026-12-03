@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Pencil, FileText, Paperclip, Download, Trash2, Search, FileDown, X, AlertTriangle, Ban, CalendarClock, CalendarX, CalendarPlus, TrendingUp } from "lucide-react";
+import { Plus, Pencil, FileText, Paperclip, Download, Trash2, Search, FileDown, X, AlertTriangle, Ban, CalendarClock, CalendarX, CalendarPlus, TrendingUp, PenLine } from "lucide-react";
 import { add, addDays, differenceInCalendarDays, intervalToDuration, startOfDay, subDays } from "date-fns";
-import { generateContractPdf, type ContractPdfData } from "@/lib/contractPdf";
+import { buildContractSnapshot, generateContractPdf, type ContractPdfData } from "@/lib/contractPdf";
+import { SignatureRequestDialog } from "@/components/SignatureRequestDialog";
 import { ContractAddendumDialog } from "@/components/ContractAddendumDialog";
 import {
   formatDateOnlyBR,
@@ -375,6 +376,7 @@ function ContratosPage() {
   const [renewSaving, setRenewSaving] = useState(false);
   const [agendaBusyId, setAgendaBusyId] = useState<string | null>(null);
   const [addendumContract, setAddendumContract] = useState<Contract | null>(null);
+  const [signatureContract, setSignatureContract] = useState<Contract | null>(null);
   const [addendumInitialMonth, setAddendumInitialMonth] = useState<string | null>(null);
   const [pendingAddenda, setPendingAddenda] = useState<Map<string, PendingAddendum>>(new Map());
 
@@ -1503,6 +1505,14 @@ function ContratosPage() {
                         <Button size="icon" variant="ghost" onClick={() => openAttachments(c)} title="Anexos">
                           <Paperclip className="h-4 w-4" />
                         </Button>
+                        {canEdit && (c.status === "ativo" || c.status === "rascunho") && (
+                          <Button
+                            size="icon" variant="ghost" onClick={() => setSignatureContract(c)}
+                            title="Assinatura pelo celular" aria-label="Enviar o contrato para assinatura pelo celular"
+                          >
+                            <PenLine className="h-4 w-4" />
+                          </Button>
+                        )}
                         {canEdit && c.status === "ativo" && (
                           <Button
                             size="icon" variant="ghost" onClick={() => openAddendum(c)}
@@ -2253,6 +2263,24 @@ function ContratosPage() {
         </DialogContent>
       </Dialog>
 
+      {/* Assinatura pelo celular (contrato) */}
+      <SignatureRequestDialog
+        target={signatureContract ? {
+          contractId: signatureContract.id,
+          addendumId: null,
+          label: "o contrato",
+          professionalName: signatureContract.professional?.full_name ?? "O profissional",
+          professionalPhone: signatureContract.professional?.phone ?? null,
+        } : null}
+        buildSnapshot={async () => {
+          const data = signatureContract ? contractPdfData(signatureContract) : null;
+          if (!data) throw new Error("Dados incompletos do contrato para gerar o documento.");
+          return buildContractSnapshot(data);
+        }}
+        onOpenChange={(o) => { if (!o) setSignatureContract(null); }}
+        onChanged={() => { void load(); }}
+      />
+
       {/* Aditivo de reajuste */}
       <ContractAddendumDialog
         contract={addendumLive && addendumLive.professional ? {
@@ -2263,6 +2291,7 @@ function ContratosPage() {
           start_date: addendumLive.start_date,
           end_date: addendumLive.end_date,
         } : null}
+        professionalPhone={addendumLive?.professional?.phone ?? null}
         initialMonth={addendumInitialMonth}
         existingSchedules={addendumLive?.schedules ?? []}
         rooms={rooms}
@@ -2311,6 +2340,7 @@ function ContratosPage() {
                     <TableCell className="font-medium">
                       {a.file_name}
                       {a.kind === "aditivo" && <Badge variant="secondary" className="ml-2">Aditivo</Badge>}
+                      {a.kind === "assinado" && <Badge variant="success" className="ml-2">Assinado</Badge>}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {new Date(a.created_at).toLocaleString("pt-BR")}

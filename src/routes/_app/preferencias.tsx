@@ -55,6 +55,9 @@ interface ClinicBranding {
   address?: string;
   logo_url?: string;
   logo_path?: string;
+  /** Assinatura da clínica (PNG), aplicada nos documentos assinados pelo link. */
+  signature_url?: string;
+  signature_path?: string;
 }
 
 function PreferenciasPage() {
@@ -65,6 +68,7 @@ function PreferenciasPage() {
   const [branding, setBranding] = useState<ClinicBranding>({});
   const [shifts, setShifts] = useState<ShiftDefaults>(DEFAULT_SHIFTS);
   const [savingShifts, setSavingShifts] = useState(false);
+  const [uploadingSignature, setUploadingSignature] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -161,6 +165,52 @@ function PreferenciasPage() {
     await save({ ...branding, logo_path: path, logo_url: pub.publicUrl });
     setUploading(false);
     e.target.value = "";
+  }
+
+  async function onUploadSignature(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.type !== "image/png") {
+      toast.error("Envie a assinatura em PNG, de preferência com fundo transparente.");
+      e.target.value = "";
+      return;
+    }
+    if (file.size > 1_500_000) {
+      toast.error("A imagem é grande demais. Use um arquivo de até 1,5 MB.");
+      e.target.value = "";
+      return;
+    }
+    setUploadingSignature(true);
+    if (branding.signature_path) {
+      await supabase.storage.from("clinic-assets").remove([branding.signature_path]);
+    }
+    const path = `assinatura-${Date.now()}.png`;
+    const up = await supabase.storage.from("clinic-assets").upload(path, file, {
+      cacheControl: "3600", upsert: true, contentType: file.type,
+    });
+    if (up.error) {
+      setUploadingSignature(false);
+      e.target.value = "";
+      toast.error("Erro no upload", { description: up.error.message });
+      return;
+    }
+    const { data: pub } = supabase.storage.from("clinic-assets").getPublicUrl(path);
+    await save({ ...branding, signature_path: path, signature_url: pub.publicUrl });
+    setUploadingSignature(false);
+    e.target.value = "";
+  }
+
+  async function removeSignature() {
+    if (!branding.signature_path) return;
+    const ok = await ask({
+      title: "Remover a assinatura da clínica?",
+      description: "Os documentos assinados pelo celular passarão a sair sem a assinatura da clínica até você enviar outra.",
+      confirmLabel: "Remover",
+      destructive: true,
+    });
+    if (!ok) return;
+    await supabase.storage.from("clinic-assets").remove([branding.signature_path]);
+    await save({ ...branding, signature_path: undefined, signature_url: undefined });
   }
 
   async function removeLogo() {
@@ -374,6 +424,45 @@ function PreferenciasPage() {
                 disabled={uploading}
               />
               {uploading && <span className="text-sm text-muted-foreground">Enviando...</span>}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="font-serif">Assinatura da clínica</CardTitle>
+          <CardDescription>
+            Aplicada automaticamente no campo do sublocador dos documentos que o profissional assina pelo celular.
+            Envie em PNG, de preferência com fundo transparente.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {branding.signature_url ? (
+            <div className="flex items-center gap-4 rounded-md border bg-card p-4">
+              <img src={branding.signature_url} alt="Assinatura da clínica" className="h-20 w-auto object-contain" />
+              {canEdit && (
+                <Button variant="outline" size="sm" onClick={removeSignature}>
+                  <Trash2 className="mr-2 h-4 w-4" /> Remover
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
+              Nenhuma assinatura enviada. Os documentos assinados pelo celular sairão só com a assinatura do profissional.
+            </div>
+          )}
+          {canEdit && (
+            <div className="flex items-center gap-3">
+              <Label htmlFor="signature-upload" className="sr-only">Enviar assinatura da clínica</Label>
+              <Input
+                id="signature-upload"
+                type="file"
+                accept="image/png"
+                onChange={onUploadSignature}
+                disabled={uploadingSignature}
+              />
+              {uploadingSignature && <span className="text-sm text-muted-foreground">Enviando...</span>}
             </div>
           )}
         </CardContent>

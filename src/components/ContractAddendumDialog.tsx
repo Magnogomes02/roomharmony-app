@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FileDown, Plus, Trash2, TrendingUp } from "lucide-react";
+import { FileDown, PenLine, Plus, Trash2, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json, Tables } from "@/integrations/supabase/types";
@@ -19,7 +19,10 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { useConfirm } from "@/components/ConfirmDialog";
-import { generateAddendumPdf, type ContractPdfData } from "@/lib/contractPdf";
+import { SignatureRequestDialog, type SignatureTarget } from "@/components/SignatureRequestDialog";
+import {
+  buildAddendumSnapshot, generateAddendumPdf, type AddendumPdfData, type ContractPdfData,
+} from "@/lib/contractPdf";
 import {
   commitGenerationPlan, planContractBookings, WEEKDAY_LABELS,
   type GenerationPlan, type ScheduleRow,
@@ -56,6 +59,8 @@ interface NewRow {
 interface Props {
   /** Contrato que recebe o aditivo; null mantém o diálogo fechado. */
   contract: AddendumContract | null;
+  /** Telefone do profissional, para o botão de WhatsApp da assinatura. */
+  professionalPhone?: string | null;
   /** Mês de vigência sugerido para o reajuste (YYYY-MM-01), por exemplo o primeiro mês da renovação. */
   initialMonth?: string | null;
   /** Horários que o contrato já tem (para detectar sobreposição com os novos). */
@@ -129,7 +134,7 @@ function asChangedRows(v: Json | null): ChangedRow[] {
 const hhmm = (t: string) => t.slice(0, 5);
 
 export function ContractAddendumDialog({
-  contract, initialMonth, existingSchedules, rooms, shiftDefaults, buildPdfData, onOpenChange, onChanged,
+  contract, professionalPhone, initialMonth, existingSchedules, rooms, shiftDefaults, buildPdfData, onOpenChange, onChanged,
 }: Props) {
   const { confirm, prompt } = useConfirm();
   const [kind, setKind] = useState<AddendumKind>("reajuste");
@@ -141,6 +146,7 @@ export function ContractAddendumDialog({
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [sigAddendum, setSigAddendum] = useState<Addendum | null>(null);
 
   // inclusão de horários
   const [effDate, setEffDate] = useState("");
@@ -291,13 +297,12 @@ export function ContractAddendumDialog({
     return `${WEEKDAY_LABELS[r.weekday]} - ${hhmm(r.start_time)} às ${hhmm(r.end_time)} - ${room}`;
   }
 
-  /** Gera o PDF do aditivo, anexa ao contrato (se ainda não houver) e devolve o arquivo. */
-  async function buildAndAttach(a: Addendum): Promise<{ blob: Blob; fileName: string }> {
-    if (!contract) throw new Error("Contrato não carregado.");
+  /** Dados do aditivo para o PDF e para o documento enviado à assinatura. */
+  function addendumPdfInput(a: Addendum): AddendumPdfData {
     const pdfData = buildPdfData();
     if (!pdfData) throw new Error("Dados incompletos do contrato para gerar o PDF.");
     const isSchedule = a.kind === "turnos_salas";
-    const { blob, fileName } = await generateAddendumPdf({
+    return {
       contract: pdfData,
       addendum: {
         number: a.addendum_number,
@@ -309,7 +314,13 @@ export function ContractAddendumDialog({
         effective_date: a.effective_date,
         schedule_lines: isSchedule ? asChangedRows(a.schedule_changes).map(lineOf) : undefined,
       },
-    });
+    };
+  }
+
+  /** Gera o PDF do aditivo, anexa ao contrato (se ainda não houver) e devolve o arquivo. */
+  async function buildAndAttach(a: Addendum): Promise<{ blob: Blob; fileName: string }> {
+    if (!contract) throw new Error("Contrato não carregado.");
+    const { blob, fileName } = await generateAddendumPdf(addendumPdfInput(a));
 
     if (!a.attachment_id) {
       const { data: { user } } = await supabase.auth.getUser();
@@ -612,7 +623,16 @@ export function ContractAddendumDialog({
     </p>
   );
 
+  const sigTarget: SignatureTarget | null = sigAddendum && contract ? {
+    contractId: contract.id,
+    addendumId: sigAddendum.id,
+    label: `o ${sigAddendum.addendum_number}º aditivo`,
+    professionalName: contract.professional_name,
+    professionalPhone: professionalPhone ?? null,
+  } : null;
+
   return (
+    <>
     <Dialog open={open} onOpenChange={(o) => { if (!o && !saving) onOpenChange(false); }}>
       <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
         <DialogHeader>
@@ -912,6 +932,7 @@ export function ContractAddendumDialog({
                             ) : (
                               <Badge variant="warning">Programado</Badge>
                             )}
+                            {a.status === "assinado" && <Badge variant="success">Assinado</Badge>}
                             {a.bookings_pending && !cancelled && <Badge variant="warning">Reservas pendentes</Badge>}
                           </div>
                         </TableCell>
@@ -924,6 +945,15 @@ export function ContractAddendumDialog({
                                 onClick={() => void retryBookings(a)}
                               >
                                 Gerar reservas
+                              </Button>
+                            )}
+                            {!cancelled && (
+                              <Button
+                                type="button" size="icon" variant="ghost"
+                                title="Assinatura pelo celular" aria-label={`Enviar o ${a.addendum_number}º aditivo para assinatura pelo celular`}
+                                onClick={() => setSigAddendum(a)}
+                              >
+                                <PenLine className="h-4 w-4" />
                               </Button>
                             )}
                             <Button
@@ -956,5 +986,13 @@ export function ContractAddendumDialog({
         </div>
       </DialogContent>
     </Dialog>
+
+    <SignatureRequestDialog
+      target={sigTarget}
+      buildSnapshot={() => (sigAddendum ? buildAddendumSnapshot(addendumPdfInput(sigAddendum)) : Promise.reject(new Error("Aditivo não selecionado.")))}
+      onOpenChange={(o) => { if (!o) setSigAddendum(null); }}
+      onChanged={() => { if (contract) void loadAddenda(contract.id); onChanged(); }}
+    />
+    </>
   );
 }

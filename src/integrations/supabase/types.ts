@@ -1401,6 +1401,117 @@ export type Database = {
         }
         Relationships: []
       }
+      signature_requests: {
+        Row: {
+          addendum_id: string | null
+          cancelled_at: string | null
+          cancelled_by: string | null
+          contract_id: string
+          cpf_attempts: number
+          created_at: string
+          created_by: string | null
+          document_type: string
+          expires_at: string
+          first_viewed_at: string | null
+          id: string
+          locked_at: string | null
+          professional_id: string
+          signature_hash: string | null
+          signed_attachment_id: string | null
+          signed_at: string | null
+          signer_cpf_masked: string | null
+          signer_ip: string | null
+          signer_name: string | null
+          signer_user_agent: string | null
+          snapshot: Json
+          snapshot_hash: string
+          status: string
+          token_hash: string
+        }
+        ComputedFields: never
+        Insert: {
+          addendum_id?: string | null
+          cancelled_at?: string | null
+          cancelled_by?: string | null
+          contract_id: string
+          cpf_attempts?: number
+          created_at?: string
+          created_by?: string | null
+          document_type: string
+          expires_at: string
+          first_viewed_at?: string | null
+          id?: string
+          locked_at?: string | null
+          professional_id: string
+          signature_hash?: string | null
+          signed_attachment_id?: string | null
+          signed_at?: string | null
+          signer_cpf_masked?: string | null
+          signer_ip?: string | null
+          signer_name?: string | null
+          signer_user_agent?: string | null
+          snapshot: Json
+          snapshot_hash: string
+          status?: string
+          token_hash: string
+        }
+        Update: {
+          addendum_id?: string | null
+          cancelled_at?: string | null
+          cancelled_by?: string | null
+          contract_id?: string
+          cpf_attempts?: number
+          created_at?: string
+          created_by?: string | null
+          document_type?: string
+          expires_at?: string
+          first_viewed_at?: string | null
+          id?: string
+          locked_at?: string | null
+          professional_id?: string
+          signature_hash?: string | null
+          signed_attachment_id?: string | null
+          signed_at?: string | null
+          signer_cpf_masked?: string | null
+          signer_ip?: string | null
+          signer_name?: string | null
+          signer_user_agent?: string | null
+          snapshot?: Json
+          snapshot_hash?: string
+          status?: string
+          token_hash?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "signature_requests_addendum_id_fkey"
+            columns: ["addendum_id"]
+            isOneToOne: false
+            referencedRelation: "contract_addenda"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_requests_contract_id_fkey"
+            columns: ["contract_id"]
+            isOneToOne: false
+            referencedRelation: "contracts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_requests_professional_id_fkey"
+            columns: ["professional_id"]
+            isOneToOne: false
+            referencedRelation: "professionals"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_requests_signed_attachment_id_fkey"
+            columns: ["signed_attachment_id"]
+            isOneToOne: false
+            referencedRelation: "contract_attachments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       user_roles: {
         Row: {
           created_at: string
@@ -1442,6 +1553,10 @@ export type Database = {
         Args: { _addendum_id: string; _reason?: string }
         Returns: Json
       }
+      cancel_signature_request: {
+        Args: { _request_id: string }
+        Returns: Json
+      }
       cancel_receivable: {
         Args: { _cancel_type: string; _reason: string; _receivable_id: string }
         Returns: Json
@@ -1464,6 +1579,15 @@ export type Database = {
           _effective_month: string
           _new_value: number
           _notes?: string
+        }
+        Returns: Json
+      }
+      create_signature_request: {
+        Args: {
+          _addendum_id: string
+          _contract_id: string
+          _days?: number
+          _snapshot: Json
         }
         Returns: Json
       }
@@ -1531,6 +1655,23 @@ export type Database = {
       reverse_receivable_payment_core: {
         Args: { _payment_id: string; _reason: string; _receipt_reason: string }
         Returns: string[]
+      }
+      signature_complete: {
+        Args: {
+          _cpf: string
+          _file_name: string
+          _file_path: string
+          _file_size: number
+          _ip?: string
+          _pdf_hash: string
+          _token: string
+          _user_agent?: string
+        }
+        Returns: Json
+      }
+      signature_open: {
+        Args: { _cpf: string; _ip?: string; _token: string; _user_agent?: string }
+        Returns: Json
       }
       undo_non_renewal: {
         Args: { _contract_id: string }

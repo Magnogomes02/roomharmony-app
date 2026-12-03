@@ -42,6 +42,8 @@ export interface ClinicBranding {
   cnpj?: string;
   address?: string;
   logo_url?: string;
+  /** Imagem da assinatura da clínica (PNG), aplicada nos documentos assinados pelo link. */
+  signature_url?: string;
 }
 
 async function loadImageAsDataUrl(url: string): Promise<{ data: string; w: number; h: number } | null> {
@@ -301,11 +303,24 @@ function drawRuns(ctx: DrawCtx, runs: InlineRun[], fontSize: number, align: Alig
   return ctx.y;
 }
 
+interface SignatureImages { locador?: { data: string; w: number; h: number }; locatario?: { data: string; w: number; h: number } }
+/** Imagens de assinatura usadas durante uma renderização (limpas ao terminar). */
+let signatureImages: SignatureImages = {};
+
 function drawSignatureParty(
   doc: jsPDF, x: number, y: number, w: number, sig: SignatureSettings,
   party: "locador" | "locatario", data: ContractTemplateRenderData,
 ): number {
   const reservedH = sig.reserved_height_mm * MM_TO_PT;
+  const stamp = signatureImages[party];
+  if (stamp) {
+    const boxW = w * 0.8;
+    const boxH = reservedH - 6;
+    const ratio = Math.min(boxW / stamp.w, boxH / stamp.h);
+    const iw = stamp.w * ratio;
+    const ih = stamp.h * ratio;
+    try { doc.addImage(stamp.data, "PNG", x + (w - iw) / 2, y + (reservedH - ih) / 2, iw, ih, undefined, "FAST"); } catch { /* imagem inválida: segue sem ela */ }
+  }
   // Reserved blank area (for digital signature/stamp)
   doc.setDrawColor(220);
   doc.setLineWidth(0.3);
@@ -707,3 +722,134 @@ export async function generateAddendumPdf(input: AddendumPdfData): Promise<{ blo
   return { blob: doc.output("blob"), fileName };
 }
 
+// ============================================================
+// Assinatura pelo celular: documento "congelado" (snapshot) e PDF assinado
+// ============================================================
+
+/** Imagem da assinatura desenhada (PNG em data URL) e suas dimensões em pixels. */
+export interface SignatureImage { data: string; w: number; h: number }
+
+export type { Block as PdfBlock, InlineRun as PdfRun };
+
+/**
+ * O documento exatamente como o profissional vai ler e assinar. É montado no
+ * navegador do gestor, gravado no pedido de assinatura e usado no celular para
+ * mostrar o texto e gerar o PDF final, sem consultar o banco.
+ */
+export interface SignatureSnapshot {
+  version: 1;
+  document_type: "contrato" | "aditivo";
+  /** Título já com as variáveis aplicadas. */
+  title: string;
+  /** HTML do modelo, ainda com {{VARIAVEIS}}. */
+  body_html: string;
+  data: ContractTemplateRenderData;
+  signature_settings: SignatureSettings;
+  branding: ClinicBranding;
+  /** Base do nome do arquivo (sem extensão). */
+  file_name_base: string;
+  signer_name: string;
+}
+
+function fileSlug(s: string): string {
+  return (
+    s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60)
+    || "documento"
+  );
+}
+
+export async function buildContractSnapshot(contract: ContractPdfData): Promise<SignatureSnapshot> {
+  const branding = await getClinicBranding();
+  const settings = await loadContractTemplatesSettings();
+  const selected =
+    getTemplateById(settings.templates, contract.template_id) ??
+    getDefaultContractTemplate(settings.templates);
+  if (!selected) {
+    throw new Error("Nenhum modelo de contrato cadastrado. Cadastre um modelo em Preferências antes de enviar para assinatura.");
+  }
+  const data = buildRenderData(contract, branding);
+  return {
+    version: 1,
+    document_type: "contrato",
+    title: renderContractTemplate(selected.title, data).trim(),
+    body_html: selected.body_html,
+    data,
+    signature_settings: settings.signature_settings ?? DEFAULT_SIGNATURE_SETTINGS,
+    branding,
+    file_name_base: `contrato-${fileSlug(contract.professional.full_name)}-${contract.start_date}`,
+    signer_name: contract.professional.full_name,
+  };
+}
+
+export async function buildAddendumSnapshot(input: AddendumPdfData): Promise<SignatureSnapshot> {
+  const branding = await getClinicBranding();
+  const settings = await loadContractTemplatesSettings();
+  const valueChanged = Math.abs(input.addendum.new_value - input.addendum.previous_value) >= 0.005;
+  const template = input.addendum.kind === "turnos_salas"
+    ? getScheduleAddendumTemplate(valueChanged)
+    : getInitialAddendumTemplate();
+  const data = { ...buildRenderData(input.contract, branding), ...addendumRenderData(input.addendum) };
+  return {
+    version: 1,
+    document_type: "aditivo",
+    title: renderContractTemplate(template.title, data).trim(),
+    body_html: template.body_html,
+    data,
+    signature_settings: settings.signature_settings ?? DEFAULT_SIGNATURE_SETTINGS,
+    branding,
+    file_name_base: `aditivo-${input.addendum.number}-${fileSlug(input.contract.professional.full_name)}-${input.addendum.effective_month}`,
+    signer_name: input.contract.professional.full_name,
+  };
+}
+
+/** Blocos de leitura (parágrafos, títulos, listas) com as variáveis já aplicadas. */
+export function snapshotToBlocks(snapshot: SignatureSnapshot): Block[] {
+  const apply = (runs?: InlineRun[]): InlineRun[] =>
+    (runs ?? [])
+      .map((r) => ({ ...r, text: renderContractTemplate(r.text, snapshot.data) }))
+      .filter((r) => r.text.length > 0);
+  return htmlToBlocks(snapshot.body_html).map((b) => ({
+    ...b,
+    runs: b.runs ? apply(b.runs) : b.runs,
+    items: b.items ? b.items.map((it) => apply(it)) : b.items,
+  }));
+}
+
+/** Gera o PDF final com a assinatura desenhada do profissional (e a da clínica, se houver). */
+export async function renderSnapshotPdf(
+  snapshot: SignatureSnapshot,
+  opts?: { locatarioSignature?: SignatureImage },
+): Promise<{ blob: Blob; fileName: string }> {
+  const signed = !!opts?.locatarioSignature;
+  const data: ContractTemplateRenderData = signed
+    ? { ...snapshot.data, DATA_ASSINATURA: formatAnyDateBR(new Date().toISOString()) }
+    : snapshot.data;
+
+  const doc = new jsPDF({ unit: "pt", format: "a4" });
+  const headerY = await drawHeader(doc, snapshot.branding, snapshot.title);
+  const blocks = htmlToBlocks(snapshot.body_html);
+  const state = { y: headerY };
+  const ctx: DrawCtx = {
+    doc,
+    get y() { return state.y; },
+    set y(v: number) { state.y = v; },
+    ensureSpace: (h: number) => {
+      if (state.y + h > PAGE.h - FOOTER_RESERVE) { doc.addPage(); state.y = MARGIN; }
+    },
+  };
+
+  const images: SignatureImages = {};
+  if (opts?.locatarioSignature) images.locatario = opts.locatarioSignature;
+  if (signed && snapshot.branding.signature_url) {
+    const clinic = await loadImageAsDataUrl(snapshot.branding.signature_url);
+    if (clinic) images.locador = { data: clinic.data, w: clinic.w, h: clinic.h };
+  }
+  signatureImages = images;
+  try {
+    renderBlocksAt(ctx, blocks, data, snapshot.signature_settings);
+  } finally {
+    signatureImages = {};
+  }
+
+  return { blob: doc.output("blob"), fileName: `${snapshot.file_name_base}${signed ? "-assinado" : ""}.pdf` };
+}
