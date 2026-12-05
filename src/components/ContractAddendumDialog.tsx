@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, FileDown, PenLine, Plus, Trash2, TrendingUp } from "lucide-react";
+import { AlertTriangle, FileDown, PenLine, Plus, RefreshCw, Trash2, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json, Tables } from "@/integrations/supabase/types";
@@ -640,6 +640,48 @@ export function ContractAddendumDialog({
     }
   }
 
+  /** Refaz o PDF anexado de um aditivo ainda não assinado (o anexo guardado não muda sozinho). */
+  async function regenerateAddendum(a: Addendum) {
+    if (!contract) return;
+    setBusyId(a.id);
+    try {
+      if (!a.attachment_id) {
+        const file = await buildAndAttach(a);
+        saveBlob(file.blob, file.fileName);
+      } else {
+        const old = await supabase
+          .from("contract_attachments").select("file_path").eq("id", a.attachment_id).single();
+        if (old.error) throw old.error;
+        const { blob, fileName } = await generateAddendumPdf(addendumPdfInput(a));
+        const path = `${contract.professional_id}/${Date.now()}-${fileName}`;
+        const up = await supabase.storage
+          .from("contract-attachments")
+          .upload(path, blob, { contentType: "application/pdf" });
+        if (up.error) throw up.error;
+        const upd = await supabase
+          .from("contract_attachments")
+          .update({ file_path: path, file_name: fileName, size_bytes: blob.size })
+          .eq("id", a.attachment_id)
+          .select("id")
+          .single();
+        if (upd.error) {
+          await supabase.storage.from("contract-attachments").remove([path]);
+          throw upd.error;
+        }
+        await supabase.storage.from("contract-attachments").remove([old.data.file_path]);
+        saveBlob(blob, fileName);
+      }
+      toast.success("PDF gerado novamente", {
+        description: "Se havia um link de assinatura pendente, gere um novo.",
+      });
+      await loadAddenda(contract.id);
+    } catch (err) {
+      toast.error("Erro ao gerar o PDF do aditivo", { description: errorMessage(err) });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function cancelPending(a: Addendum) {
     if (!contract) return;
     const reason = await prompt({
@@ -1112,6 +1154,16 @@ export function ContractAddendumDialog({
                                 >
                                   <FileDown className="h-4 w-4" />
                                 </Button>
+                                {!cancelled && a.status !== "assinado" && a.attachment_id && (
+                                  <Button
+                                    type="button" size="icon" variant="ghost"
+                                    title="Gerar o PDF novamente" aria-label={`Gerar novamente o PDF do ${a.addendum_number}º aditivo`}
+                                    disabled={busyId === a.id}
+                                    onClick={() => void regenerateAddendum(a)}
+                                  >
+                                    <RefreshCw className="h-4 w-4" />
+                                  </Button>
+                                )}
                                 {!cancelled && !isSchedule && !a.applied_to_contract && (
                                   <Button
                                     type="button" size="sm" variant="ghost"

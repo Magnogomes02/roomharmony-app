@@ -45,6 +45,13 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+function pdfBlob(base64: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: "application/pdf" });
+}
+
 function Runs({ runs }: { runs?: PdfRun[] }) {
   return (
     <>
@@ -63,7 +70,7 @@ function Runs({ runs }: { runs?: PdfRun[] }) {
 function DocumentBody({ snapshot }: { snapshot: SignatureSnapshot }) {
   const blocks = useMemo(() => snapshotToBlocks(snapshot), [snapshot]);
   return (
-    <div className="space-y-3 text-[0.95rem] leading-relaxed">
+    <div className="min-w-0 space-y-3 break-words text-[0.95rem] leading-relaxed">
       <h2 className="text-center font-serif text-xl">{snapshot.title}</h2>
       {blocks.map((b, i) => {
         const align = b.align === "center" ? "text-center" : b.align === "right" ? "text-right" : b.align === "justify" ? "text-justify" : "";
@@ -139,13 +146,15 @@ function SignaturePage() {
     try {
       const file = await renderSnapshotPdf(snapshot, { locatarioSignature: img });
       const pdfBase64 = await blobToBase64(file.blob);
-      const res = await submitSignature({ data: { token, cpf, pdfBase64 } });
+      const res = await submitSignature({ data: { token, cpf, pdfBase64, signatureImage: img } });
       if (!res.ok) {
         setError(res.message);
-        if (res.code !== "cpf_mismatch" && res.code !== "server" && res.code !== "invalid") setStep("blocked");
+        const retry = ["cpf_mismatch", "server", "invalid", "company_signature"].includes(res.code);
+        if (!retry) setStep("blocked");
         return;
       }
-      setFinalFile(file);
+      // com a assinatura digital da empresa, a cópia do profissional é a que o servidor assinou
+      setFinalFile(res.signedPdfBase64 ? { blob: pdfBlob(res.signedPdfBase64), fileName: file.fileName } : file);
       setStep("done");
     } catch {
       setError("Não foi possível enviar agora. Verifique a conexão e tente de novo; a sua assinatura não foi perdida.");

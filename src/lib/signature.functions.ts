@@ -20,6 +20,8 @@ export type SignatureErrorCode =
   | "no_cpf"
   | "cpf_mismatch"
   | "invalid"
+  | "company_signature"
+  | "outdated_link"
   | "server";
 
 export type OpenSignatureResult =
@@ -33,7 +35,8 @@ export type OpenSignatureResult =
   | { ok: false; code: SignatureErrorCode; message: string; attemptsLeft?: number };
 
 export type SubmitSignatureResult =
-  | { ok: true }
+  /** `signedPdfBase64` vem quando o servidor montou o documento com a assinatura digital da empresa. */
+  | { ok: true; signedPdfBase64?: string }
   | { ok: false; code: SignatureErrorCode; message: string; attemptsLeft?: number };
 
 const MESSAGES: Record<SignatureErrorCode, string> = {
@@ -45,6 +48,9 @@ const MESSAGES: Record<SignatureErrorCode, string> = {
   no_cpf: "O seu cadastro na clínica está sem CPF. Procure a clínica para corrigir e receber um novo link.",
   cpf_mismatch: "O CPF não confere com o cadastro.",
   invalid: "Os dados enviados não são válidos. Recarregue a página e tente de novo.",
+  company_signature:
+    "A assinatura digital da clínica está indisponível, por isso o documento não foi enviado. Avise a clínica.",
+  outdated_link: "Este link foi criado antes da assinatura digital da clínica. Peça um novo link a ela.",
   server: "Não foi possível concluir agora. Tente novamente em instantes.",
 };
 
@@ -127,6 +133,12 @@ const submitInput = z.object({
   cpf: z.string().min(11).max(20),
   // PDF final em base64 (limite de ~6 MB de arquivo)
   pdfBase64: z.string().min(100).max(8_500_000),
+  // o desenho da assinatura: usado quando o servidor monta o PDF (certificado da empresa)
+  signatureImage: z.object({
+    data: z.string().startsWith("data:image/png;base64,").max(1_500_000),
+    w: z.number().positive().max(10_000),
+    h: z.number().positive().max(10_000),
+  }),
 });
 
 function safeName(base: string): string {
@@ -154,16 +166,33 @@ export const submitSignature = createServerFn({ method: "POST" })
       const o = (opened.data ?? {}) as RpcOpen;
       if (!o.ok || !o.request_id || !o.professional_id) return failure(codeOf(o), o.attempts_left);
 
-      // 2) valida o PDF e calcula o hash
-      const binary = atob(data.pdfBase64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      // 2) com certificado da empresa, o servidor monta o PDF a partir do documento guardado
+      //    e assina: nunca assinamos um arquivo vindo do celular
+      const vault = await import("@/lib/certificateVault");
+      let bytes: Uint8Array<ArrayBuffer>;
+      let companyFingerprint: string | null = null;
+      try {
+        const certificate = await vault.loadActiveCertificate();
+        if (certificate) {
+          if (!o.snapshot?.blocks) return failure("outdated_link");
+          const built = await vault.buildCompanySignedPdf(o.snapshot, certificate, data.signatureImage);
+          bytes = new Uint8Array(built.bytes);
+          companyFingerprint = certificate.info.fingerprint;
+        } else {
+          bytes = vault.base64ToBytes(data.pdfBase64);
+        }
+      } catch (err) {
+        console.error("[assinatura] assinatura da empresa falhou", err);
+        return failure("company_signature");
+      }
+
+      // 3) valida o PDF e calcula o hash
       const isPdf = bytes.length > 1000 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
       if (!isPdf) return failure("invalid");
       const digest = await crypto.subtle.digest("SHA-256", bytes);
       const hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 
-      // 3) guarda o arquivo (caminho por pedido: repetir a chamada não duplica)
+      // 4) guarda o arquivo (caminho por pedido: repetir a chamada não duplica)
       const path = `${o.professional_id}/${o.request_id}-assinado.pdf`;
       const up = await supabaseAdmin.storage
         .from("contract-attachments")
@@ -174,7 +203,7 @@ export const submitSignature = createServerFn({ method: "POST" })
       }
       uploadedPath = path;
 
-      // 4) registra a assinatura (reconfere token e CPF dentro da mesma função)
+      // 5) registra a assinatura (reconfere token e CPF dentro da mesma função)
       const done = await supabaseAdmin.rpc("signature_complete", {
         _token: data.token,
         _cpf: data.cpf,
@@ -192,7 +221,14 @@ export const submitSignature = createServerFn({ method: "POST" })
         uploadedPath = null;
         return failure(done.error ? "server" : codeOf(d), d.attempts_left);
       }
-      return { ok: true };
+      if (!companyFingerprint) return { ok: true };
+      const audit = await supabaseAdmin.from("audit_logs").insert({
+        action: "certificate.used",
+        entity_type: "company_certificate",
+        metadata: { fingerprint: companyFingerprint, request_id: o.request_id, pdf_hash: hash },
+      });
+      if (audit.error) console.error("[assinatura] auditoria do certificado falhou", audit.error.message);
+      return { ok: true, signedPdfBase64: vault.bytesToBase64(bytes) };
     } catch (err) {
       console.error("[assinatura] erro ao assinar", err);
       if (uploadedPath) {

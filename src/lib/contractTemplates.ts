@@ -98,7 +98,24 @@ export const CONTRACT_TEMPLATE_VARIABLE_GROUPS: ContractVariableGroup[] = [
 
 export const CONTRACT_TEMPLATE_VARIABLES = CONTRACT_TEMPLATE_VARIABLE_GROUPS.flatMap((g) => g.items);
 
-const KNOWN_KEYS = new Set(CONTRACT_TEMPLATE_VARIABLES.map((v) => v.key));
+/**
+ * Variáveis exclusivas dos aditivos, preenchidas por `contractPdf`. Ficam fora da
+ * lista acima porque não valem no editor de modelos de contrato.
+ */
+const ADDENDUM_VARIABLE_KEYS = [
+  "ADITIVO_NUMERO",
+  "ADITIVO_VALOR_ANTERIOR",
+  "ADITIVO_VALOR_NOVO",
+  "ADITIVO_VARIACAO",
+  "ADITIVO_VIGENCIA",
+  "ADITIVO_DATA_VIGENCIA",
+  "ADITIVO_HORARIOS",
+];
+
+const KNOWN_KEYS = new Set([...CONTRACT_TEMPLATE_VARIABLES.map((v) => v.key), ...ADDENDUM_VARIABLE_KEYS]);
+
+/** Podem ficar vazias de propósito (não viram linha para preencher à mão). */
+const OPTIONAL_KEYS = new Set(["ADITIVO_VARIACAO"]);
 
 /** Legacy helper, used internally to migrate old templates that used `body` (plain text). */
 function textToHtml(text: string): string {
@@ -228,7 +245,7 @@ export function renderContractTemplate(text: string, data: ContractTemplateRende
     if (!KNOWN_KEYS.has(key)) return match;
     const value = data[key];
     if (value === undefined || value === null || String(value).trim() === "") {
-      return "____________________";
+      return OPTIONAL_KEYS.has(key) ? "" : "____________________";
     }
     return String(value);
   });

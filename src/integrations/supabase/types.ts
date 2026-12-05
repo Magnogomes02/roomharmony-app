@@ -214,6 +214,54 @@ export type Database = {
           },
         ]
       }
+      company_certificate: {
+        Row: {
+          authorized_at: string
+          authorized_by: string | null
+          fingerprint: string
+          holder_document: string | null
+          holder_name: string
+          icp_brasil: boolean
+          id: number
+          issuer_name: string
+          password_encrypted: string
+          pfx_encrypted: string
+          serial_number: string
+          valid_from: string
+          valid_to: string
+        }
+        Insert: {
+          authorized_at?: string
+          authorized_by?: string | null
+          fingerprint: string
+          holder_document?: string | null
+          holder_name: string
+          icp_brasil?: boolean
+          id?: number
+          issuer_name: string
+          password_encrypted: string
+          pfx_encrypted: string
+          serial_number: string
+          valid_from: string
+          valid_to: string
+        }
+        Update: {
+          authorized_at?: string
+          authorized_by?: string | null
+          fingerprint?: string
+          holder_document?: string | null
+          holder_name?: string
+          icp_brasil?: boolean
+          id?: number
+          issuer_name?: string
+          password_encrypted?: string
+          pfx_encrypted?: string
+          serial_number?: string
+          valid_from?: string
+          valid_to?: string
+        }
+        Relationships: []
+      }
       contract_addenda: {
         Row: {
           addendum_number: number
@@ -1621,6 +1669,7 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number
       }
+      notify_certificate_expiry: { Args: never; Returns: number }
       receivable_effective_status: {
         Args: {
           _amount_due: number

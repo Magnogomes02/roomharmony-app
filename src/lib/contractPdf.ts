@@ -46,24 +46,22 @@ export interface ClinicBranding {
   signature_url?: string;
 }
 
+/** Funciona no navegador e no servidor (o PDF assinado com certificado é montado no servidor). */
 async function loadImageAsDataUrl(url: string): Promise<{ data: string; w: number; h: number } | null> {
   try {
     const res = await fetch(url);
     if (!res.ok) return null;
-    const blob = await res.blob();
-    const dataUrl: string = await new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onloadend = () => resolve(r.result as string);
-      r.onerror = reject;
-      r.readAsDataURL(blob);
-    });
-    const dims = await new Promise<{ w: number; h: number }>((resolve) => {
-      const img = new Image();
-      img.onload = () => resolve({ w: img.width, h: img.height });
-      img.onerror = () => resolve({ w: 200, h: 80 });
-      img.src = dataUrl;
-    });
-    return { data: dataUrl, w: dims.w, h: dims.h };
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const type = res.headers.get("content-type")?.split(";")[0] || "image/png";
+    const data = `data:${type};base64,${btoa(binary)}`;
+    let dims = { w: 200, h: 80 };
+    try {
+      const props = new jsPDF().getImageProperties(data);
+      dims = { w: props.width, h: props.height };
+    } catch { /* formato desconhecido: usa a proporção padrão */ }
+    return { data, ...dims };
   } catch {
     return null;
   }
@@ -306,6 +304,8 @@ function drawRuns(ctx: DrawCtx, runs: InlineRun[], fontSize: number, align: Alig
 interface SignatureImages { locador?: { data: string; w: number; h: number }; locatario?: { data: string; w: number; h: number } }
 /** Imagens de assinatura usadas durante uma renderização (limpas ao terminar). */
 let signatureImages: SignatureImages = {};
+/** Linhas do selo "assinado digitalmente" no campo do sublocador (idem). */
+let companyStampLines: string[] | null = null;
 
 function drawSignatureParty(
   doc: jsPDF, x: number, y: number, w: number, sig: SignatureSettings,
@@ -313,7 +313,21 @@ function drawSignatureParty(
 ): number {
   const reservedH = sig.reserved_height_mm * MM_TO_PT;
   const stamp = signatureImages[party];
-  if (stamp) {
+  const seal = party === "locador" ? companyStampLines : null;
+  if (seal) {
+    const lines: string[] = seal.flatMap((l, i) => {
+      doc.setFont("helvetica", i === 0 ? "bold" : "normal");
+      doc.setFontSize(8);
+      return doc.splitTextToSize(l, w - 10) as string[];
+    });
+    let ty = y + Math.max(8, (reservedH - lines.length * 9.5) / 2 + 7);
+    lines.forEach((l, i) => {
+      doc.setFont("helvetica", i === 0 ? "bold" : "normal");
+      doc.setFontSize(8);
+      doc.text(l, x + w / 2, ty, { align: "center" });
+      ty += 9.5;
+    });
+  } else if (stamp) {
     const boxW = w * 0.8;
     const boxH = reservedH - 6;
     const ratio = Math.min(boxW / stamp.w, boxH / stamp.h);
@@ -749,6 +763,11 @@ export interface SignatureSnapshot {
   /** Base do nome do arquivo (sem extensão). */
   file_name_base: string;
   signer_name: string;
+  /**
+   * Corpo já dividido em blocos no navegador do gestor, para o servidor montar o
+   * PDF sem interpretar HTML. Pedidos antigos não têm.
+   */
+  blocks?: Block[];
 }
 
 function fileSlug(s: string): string {
@@ -773,6 +792,7 @@ export async function buildContractSnapshot(contract: ContractPdfData): Promise<
     document_type: "contrato",
     title: renderContractTemplate(selected.title, data).trim(),
     body_html: selected.body_html,
+    blocks: htmlToBlocks(selected.body_html),
     data,
     signature_settings: settings.signature_settings ?? DEFAULT_SIGNATURE_SETTINGS,
     branding,
@@ -794,6 +814,7 @@ export async function buildAddendumSnapshot(input: AddendumPdfData): Promise<Sig
     document_type: "aditivo",
     title: renderContractTemplate(template.title, data).trim(),
     body_html: template.body_html,
+    blocks: htmlToBlocks(template.body_html),
     data,
     signature_settings: settings.signature_settings ?? DEFAULT_SIGNATURE_SETTINGS,
     branding,
@@ -818,16 +839,22 @@ export function snapshotToBlocks(snapshot: SignatureSnapshot): Block[] {
 /** Gera o PDF final com a assinatura desenhada do profissional (e a da clínica, se houver). */
 export async function renderSnapshotPdf(
   snapshot: SignatureSnapshot,
-  opts?: { locatarioSignature?: SignatureImage },
+  opts?: {
+    locatarioSignature?: SignatureImage;
+    /** Selo do certificado da empresa; substitui a imagem da assinatura da clínica. */
+    companyStamp?: string[];
+    /** Data de assinatura já formatada (o servidor roda em outro fuso). */
+    signedDate?: string;
+  },
 ): Promise<{ blob: Blob; fileName: string }> {
   const signed = !!opts?.locatarioSignature;
   const data: ContractTemplateRenderData = signed
-    ? { ...snapshot.data, DATA_ASSINATURA: formatAnyDateBR(new Date().toISOString()) }
+    ? { ...snapshot.data, DATA_ASSINATURA: opts?.signedDate ?? formatAnyDateBR(new Date().toISOString()) }
     : snapshot.data;
 
   const doc = new jsPDF({ unit: "pt", format: "a4" });
   const headerY = await drawHeader(doc, snapshot.branding, snapshot.title);
-  const blocks = htmlToBlocks(snapshot.body_html);
+  const blocks = snapshot.blocks ?? htmlToBlocks(snapshot.body_html);
   const state = { y: headerY };
   const ctx: DrawCtx = {
     doc,
@@ -840,15 +867,18 @@ export async function renderSnapshotPdf(
 
   const images: SignatureImages = {};
   if (opts?.locatarioSignature) images.locatario = opts.locatarioSignature;
-  if (signed && snapshot.branding.signature_url) {
+  if (signed && !opts?.companyStamp && snapshot.branding.signature_url) {
     const clinic = await loadImageAsDataUrl(snapshot.branding.signature_url);
     if (clinic) images.locador = { data: clinic.data, w: clinic.w, h: clinic.h };
   }
+  // sem `await` até o fim: as variáveis do módulo não vazam entre pedidos no servidor
   signatureImages = images;
+  companyStampLines = opts?.companyStamp ?? null;
   try {
     renderBlocksAt(ctx, blocks, data, snapshot.signature_settings);
   } finally {
     signatureImages = {};
+    companyStampLines = null;
   }
 
   return { blob: doc.output("blob"), fileName: `${snapshot.file_name_base}${signed ? "-assinado" : ""}.pdf` };

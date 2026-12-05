@@ -36,6 +36,7 @@ import {
   type SignatureSettings,
 } from "@/lib/contractTemplates";
 import { RichContractEditor } from "@/components/RichContractEditor";
+import { CompanyCertificateSection } from "@/components/CompanyCertificateSection";
 import {
   DEFAULT_RECEIPT_SETTINGS,
   RECEIPT_TEMPLATE_VARIABLES,
@@ -465,6 +466,7 @@ function PreferenciasPage() {
               {uploadingSignature && <span className="text-sm text-muted-foreground">Enviando...</span>}
             </div>
           )}
+          {canEdit && <CompanyCertificateSection clinicCnpj={branding.cnpj} />}
         </CardContent>
       </Card>
 
