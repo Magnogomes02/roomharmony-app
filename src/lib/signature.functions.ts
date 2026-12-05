@@ -31,6 +31,8 @@ export type OpenSignatureResult =
       signerName: string;
       expiresAt: string;
       snapshot: SignatureSnapshot;
+      /** A empresa assina digitalmente este mesmo documento quando o envio terminar. */
+      companySigns: boolean;
     }
   | { ok: false; code: SignatureErrorCode; message: string; attemptsLeft?: number };
 
@@ -78,6 +80,17 @@ const KNOWN_CODES: SignatureErrorCode[] = [
   "not_found", "cancelled", "already_signed", "expired", "locked", "no_cpf", "cpf_mismatch",
 ];
 
+/** Há certificado válido cadastrado? Só informa a tela; a conferência de fato é no envio. */
+async function companyWillSign(): Promise<boolean> {
+  try {
+    const { readCertificateInfo } = await import("@/lib/certificateVault");
+    const info = await readCertificateInfo();
+    return !!info && new Date(info.validTo).getTime() > Date.now();
+  } catch {
+    return false;
+  }
+}
+
 function codeOf(res: RpcOpen): SignatureErrorCode {
   const c = res.code as SignatureErrorCode | undefined;
   return c && KNOWN_CODES.includes(c) ? c : "server";
@@ -121,6 +134,7 @@ export const openSignatureSession = createServerFn({ method: "POST" })
         signerName: r.signer_name ?? "",
         expiresAt: r.expires_at ?? "",
         snapshot: r.snapshot,
+        companySigns: !!r.snapshot.blocks && (await companyWillSign()),
       };
     } catch (err) {
       console.error("[assinatura] erro ao abrir", err);

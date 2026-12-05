@@ -104,6 +104,7 @@ function SignaturePage() {
   const [snapshot, setSnapshot] = useState<SignatureSnapshot | null>(null);
   const [signerName, setSignerName] = useState("");
   const [documentType, setDocumentType] = useState<"contrato" | "aditivo">("contrato");
+  const [companySigns, setCompanySigns] = useState(false);
   const [agree, setAgree] = useState(false);
   const [hasInk, setHasInk] = useState(false);
   const [finalFile, setFinalFile] = useState<{ blob: Blob; fileName: string } | null>(null);
@@ -128,6 +129,7 @@ function SignaturePage() {
       setSnapshot(res.snapshot);
       setSignerName(res.signerName);
       setDocumentType(res.documentType);
+      setCompanySigns(res.companySigns);
       setStep("read");
     } catch {
       setError("Não foi possível conferir agora. Verifique a conexão e tente de novo.");
@@ -233,6 +235,16 @@ function SignaturePage() {
                   Use o dedo para assinar no quadro abaixo.
                 </p>
               </div>
+
+              {companySigns && (
+                <div role="note" className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary-ink" aria-hidden="true" />
+                  <p>
+                    {clinic || "A clínica"} também assina este {docLabel}, com o certificado digital da empresa. A cópia
+                    que você baixar no final já terá as duas assinaturas.
+                  </p>
+                </div>
+              )}
 
               <div>
                 <div className="overflow-hidden rounded-lg border-2 border-dashed border-border bg-card">

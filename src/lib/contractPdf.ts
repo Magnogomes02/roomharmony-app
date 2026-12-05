@@ -5,6 +5,7 @@ import {
   getDefaultContractTemplate,
   getTemplateById,
   renderContractTemplate,
+  findBlankVariables,
   DEFAULT_SIGNATURE_SETTINGS,
   type ContractTemplateRenderData,
   type SignatureSettings,
@@ -821,6 +822,21 @@ export async function buildAddendumSnapshot(input: AddendumPdfData): Promise<Sig
     file_name_base: `aditivo-${input.addendum.number}-${fileSlug(input.contract.professional.full_name)}-${input.addendum.effective_month}`,
     signer_name: input.contract.professional.full_name,
   };
+}
+
+/** Campos que sairiam em branco no documento, inclusive os nomes do bloco de assinaturas. */
+export function missingSnapshotFields(snapshot: SignatureSnapshot): string[] {
+  const found = new Set<string>();
+  const check = (text: string) => findBlankVariables(text, snapshot.data).forEach((f) => found.add(f));
+  const join = (runs?: InlineRun[]) => (runs ?? []).map((r) => r.text).join("");
+  // o título já chega com as variáveis aplicadas
+  if (snapshot.title.includes("____________________")) found.add("Título do modelo");
+  for (const b of snapshot.blocks ?? []) {
+    check([join(b.runs), ...(b.items ?? []).map(join)].join(" | "));
+    if (b.kind === "signatureBlock" || b.party === "locador") check("{{LOCADOR_ASSINANTE}}");
+    if (b.kind === "signatureBlock" || b.party === "locatario") check("{{LOCATARIO_ASSINANTE}}");
+  }
+  return [...found];
 }
 
 /** Blocos de leitura (parágrafos, títulos, listas) com as variáveis já aplicadas. */

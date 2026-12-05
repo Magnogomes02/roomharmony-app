@@ -87,7 +87,7 @@ export function CompanyCertificateSection({ clinicCnpj }: { clinicCnpj?: string 
       const res = await saveCertificate({ data: { pfxBase64: await fileToBase64(file), password, authorized: true } });
       if (!res.ok) { setError(res.message); return; }
       toast.success("Certificado cadastrado", {
-        description: "Links de assinatura pendentes precisam ser gerados de novo.",
+        description: "Gere de novo os links de assinatura pendentes. Em aditivos já anexados, use \"Gerar o PDF novamente\".",
       });
       resetForm();
       await load();
@@ -122,7 +122,7 @@ export function CompanyCertificateSection({ clinicCnpj }: { clinicCnpj?: string 
   async function remove() {
     const ok = await ask({
       title: "Remover o certificado digital?",
-      description: "O arquivo e a senha são apagados. Os próximos documentos assinados pelo celular sairão sem a assinatura digital da empresa.",
+      description: "O arquivo e a senha são apagados. Os próximos contratos e aditivos sairão sem a assinatura digital da empresa; os arquivos já assinados continuam como estão.",
       confirmLabel: "Remover",
       destructive: true,
     });
@@ -149,8 +149,8 @@ export function CompanyCertificateSection({ clinicCnpj }: { clinicCnpj?: string 
           Certificado digital da empresa (A1, .pfx)
         </h3>
         <p className="text-sm text-muted-foreground">
-          Com o certificado cadastrado, quando o profissional assina pelo celular a empresa assina junto: o PDF recebe a
-          assinatura digital e o selo no campo do sublocador, no lugar da imagem acima.
+          Com o certificado cadastrado, a empresa assina os contratos ativos e os aditivos gerados pelo sistema: no
+          download, no anexo e no link do celular. O PDF recebe a assinatura digital e o selo no campo do sublocador.
         </p>
       </div>
 
@@ -191,7 +191,8 @@ export function CompanyCertificateSection({ clinicCnpj }: { clinicCnpj?: string 
           </dl>
           {expired && (
             <p role="alert" className="text-sm text-destructive">
-              As assinaturas pelo celular ficam paradas até você enviar um certificado válido ou remover este.
+              Até você enviar um certificado válido ou remover este, as assinaturas pelo celular ficam paradas e os
+              downloads pedem confirmação para sair sem assinatura.
             </p>
           )}
           {otherCompany && (
@@ -242,7 +243,7 @@ export function CompanyCertificateSection({ clinicCnpj }: { clinicCnpj?: string 
             <Checkbox id="cert-authorize" checked={authorized} onCheckedChange={(v) => setAuthorized(v === true)} className="mt-0.5" />
             <Label htmlFor="cert-authorize" className="cursor-pointer text-sm font-normal leading-snug">
               Autorizo o sistema a guardar este certificado e a senha, cifrados, e a assinar em nome da empresa os
-              documentos dos links de assinatura que forem criados.
+              contratos e aditivos gerados pelo sistema e os documentos dos links de assinatura.
             </Label>
           </div>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

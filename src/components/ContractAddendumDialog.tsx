@@ -23,6 +23,7 @@ import { SignatureRequestDialog, type SignatureTarget } from "@/components/Signa
 import {
   buildAddendumSnapshot, generateAddendumPdf, type AddendumPdfData, type ContractPdfData,
 } from "@/lib/contractPdf";
+import { downloadSignedDocument, requestCompanySignature, saveBlob } from "@/lib/companyDocument";
 import {
   commitGenerationPlan, planContractBookings, syncContractPrebookings, WEEKDAY_LABELS,
   type GenerationPlan, type ScheduleRow,
@@ -130,17 +131,6 @@ function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (typeof err === "object" && err && "message" in err) return String((err as { message: unknown }).message);
   return String(err);
-}
-
-function saveBlob(blob: Blob, fileName: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 function asChangedRows(v: Json | null): ChangedRow[] {
@@ -378,10 +368,42 @@ export function ContractAddendumDialog({
     };
   }
 
-  /** Gera o PDF do aditivo, anexa ao contrato (se ainda não houver) e devolve o arquivo. */
-  async function buildAndAttach(a: Addendum): Promise<{ blob: Blob; fileName: string }> {
+  /**
+   * PDF do aditivo, assinado com o certificado da empresa quando há um. Se a
+   * assinatura falhar, "ask" pergunta antes de gerar sem ela (devolve `null` se o
+   * gestor desistir) e "warn" gera sem ela e avisa.
+   */
+  async function produceAddendumPdf(
+    a: Addendum, onFailure: "ask" | "warn",
+  ): Promise<{ blob: Blob; fileName: string; signed: boolean } | null> {
     if (!contract) throw new Error("Contrato não carregado.");
-    const { blob, fileName } = await generateAddendumPdf(addendumPdfInput(a));
+    const input = addendumPdfInput(a);
+    const result = await requestCompanySignature(contract.id, a.id, await buildAddendumSnapshot(input));
+    if (result.kind === "signed") return { blob: result.blob, fileName: result.fileName, signed: true };
+    if (result.kind === "failed") {
+      if (onFailure === "ask") {
+        const ok = await confirm({
+          title: "Não foi possível assinar o aditivo",
+          description: `${result.message} Deseja gerar o PDF sem assinatura?`,
+          confirmLabel: "Gerar sem assinatura",
+        });
+        if (!ok) return null;
+      } else {
+        toast.warning("PDF do aditivo sem a assinatura digital", {
+          description: `${result.message} Depois de corrigir, use "Gerar o PDF novamente" no histórico.`,
+          duration: 15_000,
+        });
+      }
+    }
+    return { ...(await generateAddendumPdf(input)), signed: false };
+  }
+
+  /** Gera o PDF do aditivo, anexa ao contrato (se ainda não houver) e devolve o arquivo. */
+  async function buildAndAttach(a: Addendum, onFailure: "ask" | "warn") {
+    if (!contract) throw new Error("Contrato não carregado.");
+    const file = await produceAddendumPdf(a, onFailure);
+    if (!file) return null;
+    const { blob, fileName } = file;
 
     if (!a.attachment_id) {
       const { data: { user } } = await supabase.auth.getUser();
@@ -411,7 +433,7 @@ export function ContractAddendumDialog({
         .eq("id", a.id);
       if (link.error) throw link.error;
     }
-    return { blob, fileName };
+    return file;
   }
 
   async function submitReajuste() {
@@ -439,8 +461,8 @@ export function ContractAddendumDialog({
       let pdfOk = true;
       if (row) {
         try {
-          const file = await buildAndAttach(row as Addendum);
-          saveBlob(file.blob, file.fileName);
+          const file = await buildAndAttach(row as Addendum, "warn");
+          if (file) saveBlob(file.blob, file.fileName);
         } catch (err) {
           pdfOk = false;
           toast.warning("Aditivo criado, mas o PDF não foi gerado", {
@@ -565,8 +587,8 @@ export function ContractAddendumDialog({
           });
         }
         try {
-          const file = await buildAndAttach(row as Addendum);
-          saveBlob(file.blob, file.fileName);
+          const file = await buildAndAttach(row as Addendum, "warn");
+          if (file) saveBlob(file.blob, file.fileName);
         } catch (err) {
           toast.warning("Aditivo criado, mas o PDF não foi gerado", {
             description: `${errorMessage(err)} Use o botão de PDF no histórico para tentar de novo.`,
@@ -617,6 +639,8 @@ export function ContractAddendumDialog({
     if (!contract) return;
     setBusyId(a.id);
     try {
+      // assinado pelo link: vale o arquivo guardado, com as assinaturas
+      if (a.status === "assinado" && (await downloadSignedDocument(contract.id, a.id))) return;
       if (a.attachment_id) {
         const att = await supabase
           .from("contract_attachments").select("file_path,file_name").eq("id", a.attachment_id).maybeSingle();
@@ -630,7 +654,8 @@ export function ContractAddendumDialog({
           }
         }
       }
-      const file = await buildAndAttach(a);
+      const file = await buildAndAttach(a, "ask");
+      if (!file) return;
       saveBlob(file.blob, file.fileName);
       await loadAddenda(contract.id);
     } catch (err) {
@@ -645,14 +670,20 @@ export function ContractAddendumDialog({
     if (!contract) return;
     setBusyId(a.id);
     try {
+      let signed: boolean;
       if (!a.attachment_id) {
-        const file = await buildAndAttach(a);
+        const file = await buildAndAttach(a, "ask");
+        if (!file) return;
+        signed = file.signed;
         saveBlob(file.blob, file.fileName);
       } else {
         const old = await supabase
           .from("contract_attachments").select("file_path").eq("id", a.attachment_id).single();
         if (old.error) throw old.error;
-        const { blob, fileName } = await generateAddendumPdf(addendumPdfInput(a));
+        const file = await produceAddendumPdf(a, "ask");
+        if (!file) return;
+        signed = file.signed;
+        const { blob, fileName } = file;
         const path = `${contract.professional_id}/${Date.now()}-${fileName}`;
         const up = await supabase.storage
           .from("contract-attachments")
@@ -671,7 +702,7 @@ export function ContractAddendumDialog({
         await supabase.storage.from("contract-attachments").remove([old.data.file_path]);
         saveBlob(blob, fileName);
       }
-      toast.success("PDF gerado novamente", {
+      toast.success(signed ? "PDF gerado novamente, assinado pela empresa" : "PDF gerado novamente", {
         description: "Se havia um link de assinatura pendente, gere um novo.",
       });
       await loadAddenda(contract.id);

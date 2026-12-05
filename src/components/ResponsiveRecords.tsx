@@ -24,6 +24,8 @@ export interface RowAction {
   iconClassName?: string;
   /** Vai para o fim do menu, depois de um separador. */
   destructive?: boolean;
+  /** Ação pouco usada: fica só no menu, sem botão na linha da tabela. */
+  menuOnly?: boolean;
   onSelect: () => void;
 }
 
@@ -136,7 +138,7 @@ function ActionsMenu({ actions, subject, compact }: { actions: RowAction[]; subj
 export function TableRowActions({ actions, subject }: { actions: RowAction[]; subject: string }) {
   return (
     <div className="flex justify-end gap-1">
-      {actions.filter((a) => !a.destructive).map((a) => (
+      {actions.filter((a) => !a.destructive && !a.menuOnly).map((a) => (
         <Button
           key={a.key} size="icon" variant="ghost" onClick={a.onSelect}
           title={a.label} aria-label={`${a.label}: ${subject}`}
@@ -144,7 +146,7 @@ export function TableRowActions({ actions, subject }: { actions: RowAction[]; su
           <a.icon aria-hidden="true" className={cn("h-4 w-4", a.iconClassName)} />
         </Button>
       ))}
-      <ActionsMenu actions={actions.filter((a) => a.destructive)} subject={subject} compact />
+      <ActionsMenu actions={actions.filter((a) => a.destructive || a.menuOnly)} subject={subject} compact />
     </div>
   );
 }

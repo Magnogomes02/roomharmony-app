@@ -115,7 +115,30 @@ const ADDENDUM_VARIABLE_KEYS = [
 const KNOWN_KEYS = new Set([...CONTRACT_TEMPLATE_VARIABLES.map((v) => v.key), ...ADDENDUM_VARIABLE_KEYS]);
 
 /** Podem ficar vazias de propósito (não viram linha para preencher à mão). */
-const OPTIONAL_KEYS = new Set(["ADITIVO_VARIACAO"]);
+const OPTIONAL_KEYS = new Set(["ADITIVO_VARIACAO", "CLAUSULAS_ADICIONAIS", "OBSERVACOES_INTERNAS"]);
+
+const ADDENDUM_LABELS: Record<string, string> = {
+  ADITIVO_NUMERO: "Número do aditivo",
+  ADITIVO_VALOR_ANTERIOR: "Valor anterior",
+  ADITIVO_VALOR_NOVO: "Valor novo",
+  ADITIVO_VIGENCIA: "Mês de vigência",
+  ADITIVO_DATA_VIGENCIA: "Data de vigência",
+  ADITIVO_HORARIOS: "Horários do aditivo",
+};
+
+/**
+ * Variáveis do texto que sairiam como linha em branco (ou sem substituição),
+ * com um nome legível. Documento assim não recebe a assinatura digital.
+ */
+export function findBlankVariables(text: string, data: ContractTemplateRenderData): string[] {
+  const blank: string[] = [];
+  for (const [match, key] of text.matchAll(/\{\{\s*([A-Z_][A-Z0-9_]*)\s*\}\}/g)) {
+    if (!KNOWN_KEYS.has(key)) { blank.push(match); continue; }
+    if (OPTIONAL_KEYS.has(key) || String(data[key] ?? "").trim() !== "") continue;
+    blank.push(CONTRACT_TEMPLATE_VARIABLES.find((v) => v.key === key)?.description ?? ADDENDUM_LABELS[key] ?? key);
+  }
+  return blank;
+}
 
 /** Legacy helper, used internally to migrate old templates that used `body` (plain text). */
 function textToHtml(text: string): string {

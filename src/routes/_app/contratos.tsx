@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Pencil, FileText, Paperclip, Download, Trash2, Search, FileDown, X, AlertTriangle, Ban, CalendarClock, CalendarX, CalendarPlus, TrendingUp, PenLine } from "lucide-react";
 import { add, addDays, differenceInCalendarDays, intervalToDuration, startOfDay, subDays } from "date-fns";
 import { buildContractSnapshot, generateContractPdf, type ContractPdfData } from "@/lib/contractPdf";
+import { downloadSignedDocument, requestCompanySignature, saveBlob } from "@/lib/companyDocument";
 import { SignatureRequestDialog } from "@/components/SignatureRequestDialog";
 import { ContractAddendumDialog } from "@/components/ContractAddendumDialog";
 import {
@@ -354,6 +355,8 @@ function ContratosPage() {
   const { confirm: ask } = useConfirm();
   const { role, user } = useAuth();
   const canEdit = role === "gestor";
+  /** Contratos com download em preparo, para um segundo clique não baixar duas vezes. */
+  const pdfBusy = useRef(new Set<string>());
 
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [professionals, setProfessionals] = useState<Professional[]>([]);
@@ -1382,32 +1385,69 @@ function ContratosPage() {
     }).join("\n");
   }
 
-  async function downloadContractPdf(c: Contract) {
-    if (!c.professional) { toast.error("Dados incompletos para gerar o PDF"); return; }
-    const firstRoomId = c.schedules?.[0]?.room_id;
-    const roomName = firstRoomId
-      ? (roomMap.get(firstRoomId)?.name ?? "—")
-      : "—";
+  /** PDF sem assinatura digital, gerado no navegador (minuta). */
+  async function downloadDraftPdf(c: Contract) {
+    const data = contractPdfData(c);
+    if (!data) { toast.error("Dados incompletos para gerar o PDF"); return; }
     try {
-      await generateContractPdf({
-        professional: c.professional,
-        room: { name: summarizeSchedules(c.schedules) !== "—" ? summarizeSchedules(c.schedules) : roomName },
-        start_date: c.start_date, end_date: c.end_date,
-        monthly_value: Number(c.monthly_value),
-        extra_clauses: c.extra_clauses, notes: c.notes,
-        locador_name: c.locador_name, signed_by_name: c.signed_by_name,
-        signed_at: c.signed_at,
-        template_id: c.template_id,
-        due_day: c.due_day,
-        schedules_summary: summarizeSchedules(c.schedules),
-        schedules_detail: detailSchedules(c.schedules),
-      });
-
-      await logAudit("contract.pdf_download", c.id);
+      await generateContractPdf(data);
+      await logAudit("contract.pdf_download", c.id, { assinatura: "nenhuma" });
     } catch (err) {
-      toast.error("Erro ao gerar PDF", {
-        description: err instanceof Error ? err.message : undefined,
-      });
+      toast.error("Erro ao gerar PDF", { description: errorMessage(err) });
+    }
+  }
+
+  /**
+   * "Baixar PDF": entrega o arquivo já assinado pelo profissional; senão, para o
+   * gestor e com o contrato ativo, o PDF assinado com o certificado da empresa.
+   * Nos demais casos, o PDF de sempre.
+   */
+  async function downloadContractPdf(c: Contract) {
+    const data = contractPdfData(c);
+    if (!data) { toast.error("Dados incompletos para gerar o PDF"); return; }
+    if (pdfBusy.current.has(c.id)) return;
+    pdfBusy.current.add(c.id);
+    const progress = toast.loading("Preparando o PDF…");
+    try {
+      let problem: string | null = null;
+      try {
+        const stored = await downloadSignedDocument(c.id, null);
+        if (stored) {
+          const when = stored.signedAt ? ` em ${new Date(stored.signedAt).toLocaleDateString("pt-BR")}` : "";
+          toast.success("Baixando a versão assinada pelo profissional", {
+            description: canEdit
+              ? `Assinada${when}. Mudanças feitas depois não aparecem nela; para os dados atuais, use "Baixar sem assinatura (minuta)".`
+              : `Assinada${when}.`,
+          });
+          await logAudit("contract.pdf_download", c.id, { assinatura: "profissional" });
+          return;
+        }
+        if (canEdit && c.status === "ativo") {
+          const result = await requestCompanySignature(c.id, null, await buildContractSnapshot(data));
+          if (result.kind === "signed") {
+            saveBlob(result.blob, result.fileName);
+            toast.success("PDF assinado com o certificado da empresa");
+            await logAudit("contract.pdf_download", c.id, { assinatura: "empresa" });
+            return;
+          }
+          if (result.kind === "failed") problem = result.message;
+        }
+      } catch (err) {
+        problem = errorMessage(err);
+      }
+      if (problem) {
+        toast.dismiss(progress);
+        const ok = await ask({
+          title: "Não foi possível baixar o PDF assinado",
+          description: `${problem} Deseja baixar sem assinatura?`,
+          confirmLabel: "Baixar sem assinatura",
+        });
+        if (!ok) return;
+      }
+      await downloadDraftPdf(c);
+    } finally {
+      toast.dismiss(progress);
+      pdfBusy.current.delete(c.id);
     }
   }
 
@@ -1417,6 +1457,12 @@ function ContratosPage() {
       { key: "pdf", label: "Baixar PDF", icon: FileDown, onSelect: () => void downloadContractPdf(c) },
       { key: "anexos", label: "Anexos", icon: Paperclip, onSelect: () => openAttachments(c) },
     ];
+    if (canEdit) {
+      list.push({
+        key: "minuta", label: "Baixar sem assinatura (minuta)", shortLabel: "Minuta",
+        icon: FileText, menuOnly: true, onSelect: () => void downloadDraftPdf(c),
+      });
+    }
     if (canEdit && (c.status === "ativo" || c.status === "rascunho")) {
       list.push({
         key: "assinatura", label: "Assinatura pelo celular", shortLabel: "Assinatura",
