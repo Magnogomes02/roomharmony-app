@@ -62,6 +62,13 @@ import {
 } from "@/lib/labels";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { SortableTableHead } from "@/components/SortableTableHead";
+import {
+  CardActions,
+  CardSort,
+  FiltersToggle,
+  TableRowActions,
+  type RowAction,
+} from "@/components/ResponsiveRecords";
 import { useTableSort } from "@/hooks/useTableSort";
 import { StatusToggleFilter, useVisibleStatuses, type StatusTone } from "@/components/finance/StatusToggleFilter";
 import {
@@ -90,6 +97,8 @@ import {
   type EffectiveStatus,
 } from "@/lib/paymentsService";
 import { applyPendingCredits } from "@/lib/creditApplications";
+import { cn } from "@/lib/utils";
+import { toCents } from "@/lib/money";
 import { summarizeReceivables } from "@/lib/receivableTotals";
 import { formatDateOnlyBR, toDateOnlyString } from "@/lib/dateOnly";
 
@@ -188,6 +197,8 @@ function brl(v: number | null | undefined) {
   return (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
+const TAB_ON_MOBILE = "max-md:h-full max-md:min-h-11 max-md:whitespace-normal max-md:px-1.5 max-md:leading-tight";
+
 function FinanceiroPage() {
   const { role } = useAuth();
   const { confirm: ask, prompt: askText, notice } = useConfirm();
@@ -204,6 +215,7 @@ function FinanceiroPage() {
   const [kindFilter, setKindFilter] = useState<"all" | "contrato" | "avulso">("all");
   // filtro de status: todos visíveis por padrão, seleção lembrada neste navegador
   const statusFilter = useVisibleStatuses<ReceivableBucket>("financeiro.recebiveis.status", RECEIVABLE_BUCKETS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [financeView, setFinanceView] = useState<"recebiveis" | "analise" | "contas_a_pagar">(
     "recebiveis",
   );
@@ -414,15 +426,16 @@ function FinanceiroPage() {
 
   // nomes das salas na mesma regra da coluna "Sala" (multi-sala, sala do
   // recebível ou salas do contrato), para ordenar pelo que aparece na tela
-  function roomNamesOf(r: Receivable): string {
+  function roomListOf(r: Receivable): string[] {
     let ids: string[] = (roomsByRec.get(r.id) ?? []).slice();
     if (ids.length === 0 && r.room_id) ids = [r.room_id];
     if (ids.length === 0 && r.contract_id) ids = contractRoomsMap.get(r.contract_id) ?? [];
     return Array.from(new Set(ids))
       .map((id) => roomMap.get(id))
-      .filter(Boolean)
-      .join(", ");
+      .filter(Boolean) as string[];
   }
+
+  const roomNamesOf = (r: Receivable) => roomListOf(r).join(", ");
 
   const tableSort = useTableSort<Receivable>("financeiro.recebiveis", {
     profissional: (r) => profMap.get(r.professional_id),
@@ -1144,6 +1157,86 @@ function FinanceiroPage() {
     }
   }
 
+  /** O que a linha da tabela e o cartão do celular mostram sobre um recebível. */
+  function receivableView(r: Receivable) {
+    const eff = effectiveOf(r);
+    const due = Number(r.amount_due);
+    const paid = Number(r.amount_paid ?? 0);
+    const credit = Number(r.credit_applied_amount ?? 0);
+    const saldo = Math.max(due - paid - credit, 0);
+    const showPartial = eff === "parcial" || (eff === "atrasado" && paid > 0);
+    const isLoss = r.status === "cancelado" && r.cancel_type === "perda_contrato";
+    const isWrong = r.status === "cancelado" && r.cancel_type === "cobranca_errada";
+    const label = isLoss ? "Perdido" : isWrong ? "Cancelada (errada)" : STATUS_LABEL[eff];
+    const roomList = roomListOf(r);
+    const roomText = roomList.join(", ");
+    const roomCount = roomList.length;
+    return { eff, due, paid, saldo, showPartial, label, roomText, roomCount };
+  }
+
+  function receivableActions(r: Receivable): RowAction[] {
+    const eff = effectiveOf(r);
+    const paid = Number(r.amount_paid ?? 0);
+    const hasReceiptForRec = receiptsByRec.has(r.id);
+    const hasAnyPaymentWithoutReceipt = (paymentsByRec.get(r.id) ?? []).some(
+      (p) => p.status === "ativo" && !receiptsByPayment.has(p.id),
+    );
+    const list: RowAction[] = [];
+    if (r.attachment_path) {
+      list.push({ key: "comprovante", label: "Baixar comprovante", icon: Download, onSelect: () => downloadAttachment(r.attachment_path!) });
+    }
+    list.push({ key: "historico", label: "Histórico de pagamentos", shortLabel: "Histórico", icon: History, onSelect: () => openHistory(r) });
+    if (canEdit && eff !== "cancelado" && eff !== "recebido") {
+      list.push({ key: "baixa", label: "Dar baixa", icon: Check, iconClassName: "text-success-ink", onSelect: () => openPay(r) });
+    }
+    if (canEdit && paid > 0 && r.status !== "cancelado") {
+      list.push({ key: "estornar", label: "Estornar pagamento", icon: Undo2, onSelect: () => openRevert(r) });
+    }
+    if (canEdit && hasAnyPaymentWithoutReceipt) {
+      list.push({ key: "gerar-recibo", label: "Gerar recibo", icon: FileText, iconClassName: "text-primary-ink", onSelect: () => handleGenerateReceipt(r) });
+    }
+    if (hasReceiptForRec) {
+      list.push({ key: "baixar-recibo", label: "Baixar recibo", icon: FileText, iconClassName: "text-success-ink", onSelect: () => handleDownloadReceipt(r) });
+    }
+    if (canEdit && hasReceiptForRec) {
+      list.push({ key: "cancelar-recibo", label: "Cancelar recibo", icon: Ban, destructive: true, onSelect: () => handleCancelReceipt(r) });
+    }
+    if (canEdit && r.status !== "cancelado") {
+      list.push({ key: "cancelar", label: "Cancelar recebível (perda/errada)", icon: XCircle, destructive: true, onSelect: () => openCancel(r) });
+    }
+    if (canEdit) {
+      list.push({ key: "editar", label: "Editar", icon: Pencil, onSelect: () => openEdit(r) });
+    }
+    if (canEdit && r.kind === "contrato" && r.contract_id) {
+      list.push({ key: "regerar", label: "Regerar parcelas do contrato", icon: RefreshCw, onSelect: () => regenerateContract(r.contract_id!) });
+    }
+    if (canEdit) {
+      list.push({ key: "excluir", label: "Excluir", icon: Trash2, destructive: true, onSelect: () => removeRow(r) });
+    }
+    return list;
+  }
+
+  const activeFilterCount =
+    (kindFilter !== "all" ? 1 : 0) + (statusFilter.selected.size < RECEIVABLE_BUCKETS.length ? 1 : 0);
+  const hiddenOnMobile = filtersOpen ? "" : "max-md:hidden";
+
+  // totais do cabeçalho: cor só quando há valor; carregando mostra traço, nunca "R$ 0,00"
+  const totalTone = (v: number, tone: string) => (loading || toCents(v) === 0 ? "text-muted-foreground" : tone);
+  const totalText = (v: number) => (loading ? "—" : brl(v));
+
+  const emptyContent = loading ? (
+    "Carregando..."
+  ) : statusFilter.selected.size === 0 ? (
+    <span className="inline-flex flex-wrap items-center justify-center gap-2">
+      Nenhum status selecionado.
+      <Button variant="outline" size="sm" className="max-md:h-11" onClick={statusFilter.showAll}>
+        Mostrar todos
+      </Button>
+    </span>
+  ) : (
+    "Nenhum recebível."
+  );
+
   return (
     <div className="space-y-6">
       <div>
@@ -1152,10 +1245,11 @@ function FinanceiroPage() {
       </div>
 
       <Tabs value={financeView} onValueChange={(v) => setFinanceView(v as typeof financeView)}>
-        <TabsList className="max-w-full justify-start overflow-x-auto">
-          <TabsTrigger value="recebiveis">Recebíveis</TabsTrigger>
-          <TabsTrigger value="contas_a_pagar">Contas a pagar</TabsTrigger>
-          <TabsTrigger value="analise">Análise financeira</TabsTrigger>
+        {/* No celular as três abas dividem a largura e o rótulo quebra em vez de cortar. */}
+        <TabsList className="max-w-full justify-start max-md:grid max-md:h-auto max-md:w-full max-md:grid-cols-3">
+          <TabsTrigger value="recebiveis" className={TAB_ON_MOBILE}>Recebíveis</TabsTrigger>
+          <TabsTrigger value="contas_a_pagar" className={TAB_ON_MOBILE}>Contas a pagar</TabsTrigger>
+          <TabsTrigger value="analise" className={TAB_ON_MOBILE}>Análise financeira</TabsTrigger>
         </TabsList>
 
         <TabsContent value="recebiveis" className="mt-4 space-y-6">
@@ -1176,66 +1270,80 @@ function FinanceiroPage() {
             </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4">
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader className="pb-2 max-md:p-3 max-md:pb-1">
                 <CardTitle className="text-sm font-medium text-muted-foreground">
                   A receber
                 </CardTitle>
               </CardHeader>
-              <CardContent>
-                <div className="font-sans font-semibold tabular-nums tracking-tight text-3xl text-warning-ink">{brl(totals.a_receber)}</div>
+              <CardContent className="max-md:p-3 max-md:pt-0">
+                <div className={cn("font-sans font-semibold tabular-nums tracking-tight text-lg md:text-3xl", totalTone(totals.a_receber, "text-warning-ink"))}>{totalText(totals.a_receber)}</div>
               </CardContent>
             </Card>
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader className="pb-2 max-md:p-3 max-md:pb-1">
                 <CardTitle className="text-sm font-medium text-muted-foreground">
                   Recebido
                 </CardTitle>
               </CardHeader>
-              <CardContent>
-                <div className="font-sans font-semibold tabular-nums tracking-tight text-3xl text-success-ink">{brl(totals.recebido)}</div>
+              <CardContent className="max-md:p-3 max-md:pt-0">
+                <div className={cn("font-sans font-semibold tabular-nums tracking-tight text-lg md:text-3xl", totalTone(totals.recebido, "text-success-ink"))}>{totalText(totals.recebido)}</div>
               </CardContent>
             </Card>
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader className="pb-2 max-md:p-3 max-md:pb-1">
                 <CardTitle className="text-sm font-medium text-muted-foreground">
                   Em atraso
                 </CardTitle>
               </CardHeader>
-              <CardContent>
-                <div className="font-sans font-semibold tabular-nums tracking-tight text-3xl text-destructive">{brl(totals.atrasado)}</div>
+              <CardContent className="max-md:p-3 max-md:pt-0">
+                <div className={cn("font-sans font-semibold tabular-nums tracking-tight text-lg md:text-3xl", totalTone(totals.atrasado, "text-destructive"))}>{totalText(totals.atrasado)}</div>
               </CardContent>
             </Card>
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader className="pb-2 max-md:p-3 max-md:pb-1">
                 <CardTitle className="text-sm font-medium text-muted-foreground">
                   Perda do mês
                 </CardTitle>
               </CardHeader>
-              <CardContent>
-                <div className="font-sans font-semibold tabular-nums tracking-tight text-3xl text-destructive">{brl(totals.lost)}</div>
+              <CardContent className="max-md:p-3 max-md:pt-0">
+                <div className={cn("font-sans font-semibold tabular-nums tracking-tight text-lg md:text-3xl", totalTone(totals.lost, "text-destructive"))}>{totalText(totals.lost)}</div>
               </CardContent>
             </Card>
           </div>
 
-          <Card>
-            <CardContent className="p-4 space-y-4">
+          {/* No celular o cartão externo some, para os cartões da lista não ficarem aninhados. */}
+          <Card className="max-md:border-0 max-md:bg-transparent max-md:shadow-none">
+            <CardContent className="space-y-4 p-4 max-md:p-0">
               <div className="flex flex-wrap items-center gap-3">
-                <div className="relative max-w-sm flex-1">
-                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    placeholder="Buscar profissional..."
-                    className="pl-9"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
+                <div className="flex w-full gap-2 md:contents">
+                  <div className="relative min-w-0 flex-1 md:max-w-sm">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      placeholder="Buscar profissional..."
+                      aria-label="Buscar profissional"
+                      className="pl-9"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                  </div>
+                  <FiltersToggle
+                    count={activeFilterCount}
+                    open={filtersOpen}
+                    onToggle={() => setFiltersOpen((v) => !v)}
+                    controls="recebiveis-filtro-tipo recebiveis-filtro-status"
                   />
                 </div>
                 <Select
                   value={kindFilter}
                   onValueChange={(v) => setKindFilter(v as typeof kindFilter)}
                 >
-                  <SelectTrigger className="w-[180px]">
+                  <SelectTrigger
+                    id="recebiveis-filtro-tipo"
+                    aria-label="Tipo de recebível"
+                    className={cn("w-full md:w-[180px]", hiddenOnMobile)}
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1247,241 +1355,147 @@ function FinanceiroPage() {
               </div>
 
               <div className="space-y-4">
-                <StatusToggleFilter
-                  options={RECEIVABLE_BUCKETS.map((b) => ({ ...RECEIVABLE_BUCKET_META[b], value: b, count: bucketCounts[b] }))}
-                  selected={statusFilter.selected}
-                  onToggle={statusFilter.toggle}
-                  label="Status exibidos"
-                />
+                <div id="recebiveis-filtro-status" className={hiddenOnMobile}>
+                  <StatusToggleFilter
+                    options={RECEIVABLE_BUCKETS.map((b) => ({ ...RECEIVABLE_BUCKET_META[b], value: b, count: bucketCounts[b] }))}
+                    selected={statusFilter.selected}
+                    onToggle={statusFilter.toggle}
+                    label="Status exibidos"
+                  />
+                </div>
 
-                  <div className="rounded-md border">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <SortableTableHead sort={tableSort} column="profissional">Profissional</SortableTableHead>
-                          <SortableTableHead sort={tableSort} column="tipo">Tipo</SortableTableHead>
-                          <SortableTableHead sort={tableSort} column="sala">Sala</SortableTableHead>
-                          <SortableTableHead sort={tableSort} column="vencimento">Vencimento</SortableTableHead>
-                          <SortableTableHead sort={tableSort} column="valor">Valor</SortableTableHead>
-                          <SortableTableHead sort={tableSort} column="status">Status</SortableTableHead>
-                          <TableHead className="text-right">Ações</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {loading ? (
-                          <TableRow>
-                            <TableCell
-                              colSpan={7}
-                              className="py-8 text-center text-muted-foreground"
-                            >
-                              Carregando...
-                            </TableCell>
-                          </TableRow>
-                        ) : filtered.length === 0 ? (
-                          <TableRow>
-                            <TableCell
-                              colSpan={7}
-                              className="py-8 text-center text-muted-foreground"
-                            >
-                              {statusFilter.selected.size === 0 ? (
-                                <span className="inline-flex flex-wrap items-center justify-center gap-2">
-                                  Nenhum status selecionado.
-                                  <Button variant="outline" size="sm" onClick={statusFilter.showAll}>
-                                    Mostrar todos
-                                  </Button>
-                                </span>
-                              ) : (
-                                "Nenhum recebível."
-                              )}
-                            </TableCell>
-                          </TableRow>
-                        ) : (
-                          sortedRows.map((r) => {
-                            const eff = effectiveOf(r);
-                            const due = Number(r.amount_due);
-                            const paid = Number(r.amount_paid ?? 0);
-                            const credit = Number(r.credit_applied_amount ?? 0);
-                            const saldo = Math.max(due - paid - credit, 0);
-                            const showPartial =
-                              eff === "parcial" || (eff === "atrasado" && paid > 0);
-                            const isLoss =
-                              r.status === "cancelado" && r.cancel_type === "perda_contrato";
-                            const isWrong =
-                              r.status === "cancelado" && r.cancel_type === "cobranca_errada";
-                            const label = isLoss
-                              ? "Perdido"
-                              : isWrong
-                                ? "Cancelada (errada)"
-                                : STATUS_LABEL[eff];
-                            const hasReceiptForRec = receiptsByRec.has(r.id);
-                            const hasAnyPaymentWithoutReceipt = (
-                              paymentsByRec.get(r.id) ?? []
-                            ).some((p) => p.status === "ativo" && !receiptsByPayment.has(p.id));
-                            return (
-                              <TableRow key={r.id}>
-                                <TableCell className="font-medium">
-                                  {profMap.get(r.professional_id) ?? "—"}
-                                </TableCell>
-                                <TableCell>
-                                  <Badge variant="outline">
-                                    {labelOf(RECEIVABLE_KIND_LABELS, r.kind)}
-                                  </Badge>
-                                </TableCell>
-                                <TableCell className="text-sm">
-                                  {(() => {
-                                    const multi = roomsByRec.get(r.id) ?? [];
-                                    let ids: string[] = multi.slice();
-                                    if (ids.length === 0 && r.room_id) ids = [r.room_id];
-                                    if (ids.length === 0 && r.contract_id) {
-                                      ids = contractRoomsMap.get(r.contract_id) ?? [];
-                                    }
-                                    const uniq = Array.from(new Set(ids));
-                                    const names = uniq
-                                      .map((id) => roomMap.get(id))
-                                      .filter(Boolean) as string[];
-                                    if (names.length === 0) return "—";
-                                    const text = names.join(", ");
-                                    return names.length > 2 ? (
-                                      <span title={text}>{names.length} salas</span>
-                                    ) : (
-                                      text
-                                    );
-                                  })()}
-                                </TableCell>
-
-                                <TableCell className="text-sm">
-                                  {format(parseISO(r.due_date), "dd/MM/yyyy")}
-                                </TableCell>
-                                <TableCell className="text-sm">
-                                  <div>{brl(due)}</div>
-                                  {showPartial && (
-                                    <div className="text-xs text-muted-foreground">
-                                      Pago {brl(paid)} · Saldo {brl(saldo)}
-                                    </div>
-                                  )}
-                                </TableCell>
-                                <TableCell>
-                                  <Badge variant={STATUS_VARIANT[eff]}>{label}</Badge>
-                                </TableCell>
-                                <TableCell className="text-right">
-                                  <div className="flex justify-end gap-1">
-                                    {r.attachment_path && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Baixar comprovante"
-                                        onClick={() => downloadAttachment(r.attachment_path!)}
-                                      >
-                                        <Download className="h-4 w-4" />
-                                      </Button>
-                                    )}
-                                    <Button
-                                      size="icon"
-                                      variant="ghost"
-                                      title="Histórico de pagamentos"
-                                      onClick={() => openHistory(r)}
-                                    >
-                                      <History className="h-4 w-4" />
-                                    </Button>
-                                    {canEdit && eff !== "cancelado" && eff !== "recebido" && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Dar baixa"
-                                        onClick={() => openPay(r)}
-                                      >
-                                        <Check className="h-4 w-4 text-success-ink" />
-                                      </Button>
-                                    )}
-                                    {canEdit && paid > 0 && r.status !== "cancelado" && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Estornar pagamento"
-                                        onClick={() => openRevert(r)}
-                                      >
-                                        <Undo2 className="h-4 w-4" />
-                                      </Button>
-                                    )}
-                                    {canEdit && hasAnyPaymentWithoutReceipt && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Gerar recibo"
-                                        onClick={() => handleGenerateReceipt(r)}
-                                      >
-                                        <FileText className="h-4 w-4 text-primary-ink" />
-                                      </Button>
-                                    )}
-                                    {hasReceiptForRec && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Baixar recibo"
-                                        onClick={() => handleDownloadReceipt(r)}
-                                      >
-                                        <FileText className="h-4 w-4 text-success-ink" />
-                                      </Button>
-                                    )}
-                                    {canEdit && hasReceiptForRec && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Cancelar recibo"
-                                        onClick={() => handleCancelReceipt(r)}
-                                      >
-                                        <Ban className="h-4 w-4 text-destructive" />
-                                      </Button>
-                                    )}
-                                    {canEdit && r.status !== "cancelado" && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Cancelar recebível (perda/errada)"
-                                        onClick={() => openCancel(r)}
-                                      >
-                                        <XCircle className="h-4 w-4 text-destructive" />
-                                      </Button>
-                                    )}
-                                    {canEdit && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Editar"
-                                        onClick={() => openEdit(r)}
-                                      >
-                                        <Pencil className="h-4 w-4" />
-                                      </Button>
-                                    )}
-                                    {canEdit && r.kind === "contrato" && r.contract_id && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Regerar parcelas do contrato"
-                                        onClick={() => regenerateContract(r.contract_id!)}
-                                      >
-                                        <RefreshCw className="h-4 w-4" />
-                                      </Button>
-                                    )}
-                                    {canEdit && (
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        title="Excluir"
-                                        onClick={() => removeRow(r)}
-                                      >
-                                        <Trash2 className="h-4 w-4 text-destructive" />
-                                      </Button>
-                                    )}
-                                  </div>
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })
-                        )}
-                      </TableBody>
-                    </Table>
+                {/* Celular: um cartão por recebível */}
+                <div className="space-y-3 md:hidden">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="min-w-0 text-xs text-muted-foreground">
+                      Exibindo {filtered.length} de {rows.length}
+                    </p>
+                    <CardSort
+                      sort={tableSort}
+                      label="Ordenar recebíveis por"
+                      options={[
+                        { value: "profissional", label: "Por profissional" },
+                        { value: "tipo", label: "Por tipo" },
+                        { value: "sala", label: "Por sala" },
+                        { value: "vencimento", label: "Por vencimento" },
+                        { value: "valor", label: "Por valor" },
+                        { value: "status", label: "Por status" },
+                      ]}
+                    />
                   </div>
+                  <ul className="space-y-3">
+                    {loading || filtered.length === 0 ? (
+                      <li className="rounded-xl border bg-card p-6 text-center text-sm text-muted-foreground">
+                        {emptyContent}
+                      </li>
+                    ) : (
+                      sortedRows.map((r) => {
+                        const v = receivableView(r);
+                        const name = profMap.get(r.professional_id) ?? "—";
+                        return (
+                          <li key={r.id} className="space-y-3 rounded-xl border bg-card p-3 text-card-foreground shadow">
+                            <div>
+                              <div className="flex items-start justify-between gap-2">
+                                <h2 className="min-w-0 break-words font-sans text-base font-semibold">{name}</h2>
+                                <Badge variant={STATUS_VARIANT[v.eff]} className="shrink-0 whitespace-nowrap">
+                                  {v.label}
+                                </Badge>
+                              </div>
+                              <p className="break-words text-sm text-muted-foreground">
+                                Ref. {format(parseISO(r.reference_month), "MMM/yyyy", { locale: ptBR })}
+                                {" · "}
+                                {labelOf(RECEIVABLE_KIND_LABELS, r.kind)}
+                                {v.roomText && <> · {v.roomCount > 2 ? `${v.roomCount} salas` : v.roomText}</>}
+                              </p>
+                            </div>
+                            <dl className="flex flex-wrap justify-between gap-x-3 gap-y-2 text-sm tabular-nums">
+                              <div>
+                                <dt className="text-xs text-muted-foreground">Vencimento</dt>
+                                <dd>{format(parseISO(r.due_date), "dd/MM/yyyy")}</dd>
+                              </div>
+                              <div className="ml-auto text-right">
+                                <dt className="text-xs text-muted-foreground">Valor</dt>
+                                <dd className="font-semibold">{brl(v.due)}</dd>
+                                {v.showPartial && (
+                                  <dd className="text-xs text-muted-foreground">
+                                    Pago {brl(v.paid)} · Saldo {brl(v.saldo)}
+                                  </dd>
+                                )}
+                              </div>
+                            </dl>
+                            <CardActions
+                              actions={receivableActions(r)}
+                              subject={name}
+                              preferred={["baixa", "gerar-recibo", "baixar-recibo", "historico", "editar"]}
+                            />
+                          </li>
+                        );
+                      })
+                    )}
+                  </ul>
+                </div>
+
+                <div className="rounded-md border max-md:hidden">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <SortableTableHead sort={tableSort} column="profissional">Profissional</SortableTableHead>
+                        <SortableTableHead sort={tableSort} column="tipo">Tipo</SortableTableHead>
+                        <SortableTableHead sort={tableSort} column="sala">Sala</SortableTableHead>
+                        <SortableTableHead sort={tableSort} column="vencimento">Vencimento</SortableTableHead>
+                        <SortableTableHead sort={tableSort} column="valor">Valor</SortableTableHead>
+                        <SortableTableHead sort={tableSort} column="status">Status</SortableTableHead>
+                        <TableHead className="text-right">Ações</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {loading || filtered.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                            {emptyContent}
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        sortedRows.map((r) => {
+                          const v = receivableView(r);
+                          const name = profMap.get(r.professional_id) ?? "—";
+                          return (
+                            <TableRow key={r.id}>
+                              <TableCell className="font-medium">{name}</TableCell>
+                              <TableCell>
+                                <Badge variant="outline">{labelOf(RECEIVABLE_KIND_LABELS, r.kind)}</Badge>
+                              </TableCell>
+                              <TableCell className="text-sm">
+                                {!v.roomText ? (
+                                  "—"
+                                ) : v.roomCount > 2 ? (
+                                  <span title={v.roomText}>{v.roomCount} salas</span>
+                                ) : (
+                                  v.roomText
+                                )}
+                              </TableCell>
+                              <TableCell className="text-sm">{format(parseISO(r.due_date), "dd/MM/yyyy")}</TableCell>
+                              <TableCell className="text-sm">
+                                <div>{brl(v.due)}</div>
+                                {v.showPartial && (
+                                  <div className="text-xs text-muted-foreground">
+                                    Pago {brl(v.paid)} · Saldo {brl(v.saldo)}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant={STATUS_VARIANT[v.eff]} className="whitespace-nowrap">{v.label}</Badge>
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <TableRowActions actions={receivableActions(r)} subject={name} />
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
               </div>
             </CardContent>
           </Card>

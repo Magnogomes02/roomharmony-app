@@ -67,6 +67,11 @@ import type { Json } from "@/integrations/supabase/types";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { SortableTableHead } from "@/components/SortableTableHead";
 import { useTableSort } from "@/hooks/useTableSort";
+import {
+  CardActions, CardSort, FiltersToggle, TableRowActions, type RowAction,
+} from "@/components/ResponsiveRecords";
+import { cn } from "@/lib/utils";
+import { toCents } from "@/lib/money";
 import { StatusToggleFilter, useVisibleStatuses, type StatusTone } from "@/components/finance/StatusToggleFilter";
 
 interface Payable {
@@ -191,6 +196,7 @@ export function PayablesPanel() {
   const [search, setSearch] = useState("");
   // filtro de status: todos visíveis por padrão, seleção lembrada neste navegador
   const statusFilter = useVisibleStatuses<PayableStatus>("financeiro.contas.status", PAYABLE_STATUSES);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   // Modals
   const [newOpen, setNewOpen] = useState(false);
@@ -1290,6 +1296,58 @@ export function PayablesPanel() {
     load();
   }
 
+  /** Ações de uma conta, usadas pela linha da tabela e pelo cartão do celular. */
+  function payableActions(p: Payable): RowAction[] {
+    if (!canEdit) return [];
+    const eff = computeEffectiveStatus(p);
+    const list: RowAction[] = [
+      { key: "historico", label: "Histórico de pagamentos", shortLabel: "Histórico", icon: History, onSelect: () => openHistory(p) },
+    ];
+    if (eff !== "cancelado" && eff !== "pago") {
+      list.push({ key: "pagar", label: "Registrar pagamento", shortLabel: "Dar baixa", icon: Check, iconClassName: "text-success-ink", onSelect: () => openPay(p) });
+    }
+    if (eff !== "cancelado") {
+      list.push({ key: "editar", label: "Editar conta", shortLabel: "Editar", icon: Pencil, onSelect: () => openEdit(p) });
+      list.push({ key: "cancelar", label: "Cancelar conta", icon: Ban, destructive: true, onSelect: () => openCancel(p) });
+    }
+    list.push({ key: "excluir", label: "Excluir conta", icon: Trash2, destructive: true, onSelect: () => openDelete(p) });
+    return list;
+  }
+
+  function payableOrigin(p: Payable) {
+    return (
+      <>
+        {p.kind === "recorrente" && (
+          <span className="block text-[11px] text-muted-foreground">
+            Recorrente · dia {p.recurrence_day ?? "—"}
+            {p.parent_payable_id === null && " · modelo"}
+          </span>
+        )}
+        {p.installment_group_id && (
+          <span className="block text-[11px] text-muted-foreground">
+            Parcela {p.installment_number}/{p.installment_total}
+          </span>
+        )}
+      </>
+    );
+  }
+
+  const dueLabel = (p: Payable) => (p.due_date ? format(new Date(p.due_date + "T12:00:00"), "dd/MM/yyyy") : "—");
+
+  // totais do cabeçalho: cor só quando há valor para olhar
+  const totalTone = (v: number, tone: string) => (loading || toCents(v) === 0 ? "text-muted-foreground" : tone);
+
+  const emptyContent = loading ? (
+    "Carregando…"
+  ) : statusFilter.selected.size === 0 ? (
+    <span className="inline-flex flex-wrap items-center justify-center gap-2">
+      Nenhum status selecionado.
+      <Button variant="outline" size="sm" className="max-md:h-11" onClick={statusFilter.showAll}>Mostrar todos</Button>
+    </span>
+  ) : (
+    "Nenhuma conta encontrada."
+  );
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -1314,7 +1372,7 @@ export function PayablesPanel() {
             <CardTitle className="text-sm font-medium text-muted-foreground">A pagar</CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="font-sans font-semibold tabular-nums tracking-tight text-2xl text-warning-ink">{loading ? "—" : brl(summary.aPagar)}</p>
+            <p className={cn("font-sans font-semibold tabular-nums tracking-tight text-2xl", totalTone(summary.aPagar, "text-warning-ink"))}>{loading ? "—" : brl(summary.aPagar)}</p>
           </CardContent>
         </Card>
         <Card className="border-border/60">
@@ -1322,7 +1380,7 @@ export function PayablesPanel() {
             <CardTitle className="text-sm font-medium text-muted-foreground">Pago</CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="font-sans font-semibold tabular-nums tracking-tight text-2xl text-success-ink">{loading ? "—" : brl(summary.pago)}</p>
+            <p className={cn("font-sans font-semibold tabular-nums tracking-tight text-2xl", totalTone(summary.pago, "text-success-ink"))}>{loading ? "—" : brl(summary.pago)}</p>
           </CardContent>
         </Card>
         <Card className="border-border/60">
@@ -1332,33 +1390,104 @@ export function PayablesPanel() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="font-sans font-semibold tabular-nums tracking-tight text-2xl text-destructive">{loading ? "—" : brl(summary.atrasado)}</p>
+            <p className={cn("font-sans font-semibold tabular-nums tracking-tight text-2xl", totalTone(summary.atrasado, "text-destructive"))}>{loading ? "—" : brl(summary.atrasado)}</p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Filters + table */}
-      <Card>
-        <CardContent className="space-y-4 p-4">
-          <div className="flex flex-wrap gap-3">
-            <div className="relative flex-1 min-w-[200px] max-w-sm">
+      {/* Filters + table. No celular o cartão externo some, para os cartões da lista não ficarem aninhados. */}
+      <Card className="max-md:border-0 max-md:bg-transparent max-md:shadow-none">
+        <CardContent className="space-y-4 p-4 max-md:p-0">
+          <div className="flex flex-wrap gap-3 max-md:gap-2">
+            <div className="relative min-w-0 max-w-sm flex-1 md:min-w-[200px]">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input placeholder="Buscar descrição, fornecedor..." className="pl-9" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <Input placeholder="Buscar conta..." aria-label="Buscar descrição ou fornecedor" className="pl-9" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
+            <FiltersToggle
+              count={statusFilter.selected.size < PAYABLE_STATUSES.length ? 1 : 0}
+              open={filtersOpen}
+              onToggle={() => setFiltersOpen((v) => !v)}
+              controls="contas-filtro-status"
+            />
           </div>
-          <StatusToggleFilter
-            options={PAYABLE_STATUSES.map((st) => ({
-              value: st,
-              label: STATUS_LABELS[st],
-              tone: PAYABLE_STATUS_TONE[st],
-              count: statusCounts[st],
-            }))}
-            selected={statusFilter.selected}
-            onToggle={statusFilter.toggle}
-            label="Status exibidos"
-          />
+          <div id="contas-filtro-status" className={filtersOpen ? "" : "max-md:hidden"}>
+            <StatusToggleFilter
+              options={PAYABLE_STATUSES.map((st) => ({
+                value: st,
+                label: STATUS_LABELS[st],
+                tone: PAYABLE_STATUS_TONE[st],
+                count: statusCounts[st],
+              }))}
+              selected={statusFilter.selected}
+              onToggle={statusFilter.toggle}
+              label="Status exibidos"
+            />
+          </div>
 
-          <div className="rounded-md border">
+          {/* Celular: um cartão por conta */}
+          <div className="space-y-3 md:hidden">
+            <div className="flex items-center justify-between gap-2">
+              <p className="min-w-0 text-xs text-muted-foreground">
+                Exibindo {filtered.length} de {items.length}
+              </p>
+              <CardSort
+                sort={tableSort}
+                label="Ordenar contas por"
+                options={[
+                  { value: "descricao", label: "Por descrição" },
+                  { value: "fornecedor", label: "Por fornecedor" },
+                  { value: "categoria", label: "Por categoria" },
+                  { value: "vencimento", label: "Por vencimento" },
+                  { value: "status", label: "Por status" },
+                  { value: "valor", label: "Por valor" },
+                  { value: "pago", label: "Por valor pago" },
+                ]}
+              />
+            </div>
+            <ul className="space-y-3">
+              {loading || filtered.length === 0 ? (
+                <li className="rounded-xl border bg-card p-6 text-center text-sm text-muted-foreground">{emptyContent}</li>
+              ) : sortedRows.map((p) => {
+                const eff = computeEffectiveStatus(p);
+                const origin = [p.supplier, p.category].filter(Boolean).join(" · ");
+                return (
+                  <li
+                    key={p.id}
+                    className={cn("space-y-3 rounded-xl border bg-card p-3 text-card-foreground shadow", eff === "cancelado" && "bg-muted/50")}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <h2 className="min-w-0 break-words font-sans text-base font-semibold">{p.description}</h2>
+                        <Badge variant={STATUS_VARIANT[eff]} className="shrink-0 whitespace-nowrap">{STATUS_LABELS[eff]}</Badge>
+                      </div>
+                      {origin && <p className="break-words text-sm text-muted-foreground">{origin}</p>}
+                      {payableOrigin(p)}
+                    </div>
+                    <dl className="flex flex-wrap justify-between gap-x-3 gap-y-2 text-sm tabular-nums">
+                      <div>
+                        <dt className="text-xs text-muted-foreground">Vencimento</dt>
+                        <dd>{dueLabel(p)}</dd>
+                      </div>
+                      <div className="ml-auto text-right">
+                        <dt className="text-xs text-muted-foreground">Valor</dt>
+                        <dd className="font-semibold">{brl(p.amount_due)}</dd>
+                        {Number(p.amount_paid ?? 0) > 0 && (
+                          <dd className="text-xs text-muted-foreground">Pago {brl(p.amount_paid)}</dd>
+                        )}
+                      </div>
+                    </dl>
+                    <CardActions
+                      actions={payableActions(p)}
+                      subject={p.description}
+                      preferred={["pagar", "historico", "editar"]}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          <div className="rounded-md border max-md:hidden">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1373,90 +1502,27 @@ export function PayablesPanel() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {loading ? (
-                  <TableRow><TableCell colSpan={canEdit ? 8 : 7} className="py-8 text-center text-muted-foreground">Carregando…</TableCell></TableRow>
-                ) : filtered.length === 0 ? (
-                  <TableRow><TableCell colSpan={canEdit ? 8 : 7} className="py-8 text-center text-muted-foreground">
-                    {statusFilter.selected.size === 0 ? (
-                      <span className="inline-flex flex-wrap items-center justify-center gap-2">
-                        Nenhum status selecionado.
-                        <Button variant="outline" size="sm" onClick={statusFilter.showAll}>Mostrar todos</Button>
-                      </span>
-                    ) : (
-                      "Nenhuma conta encontrada."
-                    )}
-                  </TableCell></TableRow>
+                {loading || filtered.length === 0 ? (
+                  <TableRow><TableCell colSpan={canEdit ? 8 : 7} className="py-8 text-center text-muted-foreground">{emptyContent}</TableCell></TableRow>
                 ) : sortedRows.map((p) => {
                   const eff = computeEffectiveStatus(p);
                   return (
                     <TableRow key={p.id} className={eff === "cancelado" ? "opacity-50" : ""}>
                       <TableCell className="font-medium">
                         <div>{p.description}</div>
-                        {p.kind === "recorrente" && (
-                          <span className="text-[10px] text-muted-foreground">
-                            Recorrente · dia {p.recurrence_day ?? "—"}
-                            {p.parent_payable_id === null && " · modelo"}
-                          </span>
-                        )}
-                        {p.installment_group_id && (
-                          <span className="block text-[10px] text-muted-foreground">
-                            Parcela {p.installment_number}/{p.installment_total}
-                          </span>
-                        )}
+                        {payableOrigin(p)}
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground">{p.supplier ?? "—"}</TableCell>
                       <TableCell className="text-sm text-muted-foreground">{p.category ?? "—"}</TableCell>
-                      <TableCell className="text-sm">{p.due_date ? format(new Date(p.due_date + "T12:00:00"), "dd/MM/yyyy") : "—"}</TableCell>
+                      <TableCell className="text-sm">{dueLabel(p)}</TableCell>
                       <TableCell>
-                        <Badge variant={STATUS_VARIANT[eff]}>{STATUS_LABELS[eff]}</Badge>
+                        <Badge variant={STATUS_VARIANT[eff]} className="whitespace-nowrap">{STATUS_LABELS[eff]}</Badge>
                       </TableCell>
                       <TableCell className="text-right">{brl(p.amount_due)}</TableCell>
                       <TableCell className="text-right">{brl(p.amount_paid)}</TableCell>
                       {canEdit && (
                         <TableCell className="text-right">
-                          <div className="flex justify-end gap-1">
-                            <Button
-                              size="icon" variant="ghost"
-                              title="Histórico de pagamentos"
-                              onClick={() => openHistory(p)}
-                            >
-                              <History className="h-4 w-4" />
-                            </Button>
-                            {eff !== "cancelado" && eff !== "pago" && (
-                              <Button
-                                size="icon" variant="ghost"
-                                title="Registrar pagamento"
-                                onClick={() => openPay(p)}
-                              >
-                                <Check className="h-4 w-4 text-success-ink" />
-                              </Button>
-                            )}
-                            {eff !== "cancelado" && (
-                              <Button
-                                size="icon" variant="ghost"
-                                title="Editar conta"
-                                onClick={() => openEdit(p)}
-                              >
-                                <Pencil className="h-4 w-4" />
-                              </Button>
-                            )}
-                            {eff !== "cancelado" && (
-                              <Button
-                                size="icon" variant="ghost"
-                                title="Cancelar conta"
-                                onClick={() => openCancel(p)}
-                              >
-                                <Ban className="h-4 w-4 text-destructive" />
-                              </Button>
-                            )}
-                            <Button
-                              size="icon" variant="ghost"
-                              title="Excluir conta"
-                              onClick={() => openDelete(p)}
-                            >
-                              <Trash2 className="h-4 w-4 text-destructive" />
-                            </Button>
-                          </div>
+                          <TableRowActions actions={payableActions(p)} subject={p.description} />
                         </TableCell>
                       )}
                     </TableRow>

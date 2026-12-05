@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CalendarDays, AlertTriangle } from "lucide-react";
@@ -39,6 +39,24 @@ interface ProfRow {
 
 const WEEKDAYS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
 const SHIFT_ORDER: ShiftKey[] = ["manha", "tarde", "noite"];
+const GRID_COLUMNS = "5rem repeat(7, minmax(0, 1fr))";
+
+/** Abaixo de `lg` a grade rola dentro da própria sala; ao abrir, hoje fica ao lado da coluna de turnos. */
+function WeekGridScroller({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = ref.current;
+    const corner = box?.querySelector<HTMLElement>("[data-corner]");
+    const today = box?.querySelector<HTMLElement>("[data-today]");
+    if (box && corner && today) box.scrollLeft = today.offsetLeft - corner.offsetWidth - 4;
+  }, []);
+  return (
+    <div ref={ref} className="relative overflow-x-auto py-2">
+      {/* 42.25rem = coluna de turnos + 7 dias de 5rem + espaços */}
+      <div className="min-w-[42.25rem] pr-2 lg:min-w-0">{children}</div>
+    </div>
+  );
+}
 
 // minutos desde 00:00 a partir de "HH:MM"
 function hmToMin(hm: string): number {
@@ -116,18 +134,18 @@ export function WeekScheduleByRoomCard() {
 
   return (
     <Card className="border-border/60">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-2">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 p-4 pb-2 sm:p-6 sm:pb-2">
         <CardTitle className="flex items-center gap-2 font-serif text-xl">
           <CalendarDays className="h-5 w-5 text-primary" /> Reservas da semana
         </CardTitle>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <WeekNavigator value={weekStart} onChange={setWeekStart} buttonVariant="ghost" />
-          <Link to="/calendario" className="ml-2 inline-flex min-h-10 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">
+          <Link to="/calendario" className="ml-2 inline-flex min-h-11 items-center whitespace-nowrap text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">
             Ver completo →
           </Link>
         </div>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-4 p-4 pt-0 sm:p-6 sm:pt-0">
         {isLoading && <p className="text-xs text-muted-foreground">Carregando…</p>}
 
         {!isLoading && sortedRooms.length === 0 && (
@@ -187,7 +205,7 @@ export function WeekScheduleByRoomCard() {
               <Link
                 key={b.id}
                 to="/calendario"
-                className={`block overflow-hidden rounded border-l-2 px-1.5 py-1 text-[10px] leading-tight transition hover:opacity-90 ${
+                className={`flex min-h-11 flex-col justify-center overflow-hidden rounded border-l-2 px-1.5 py-1 text-[11px] leading-tight transition hover:opacity-90 md:min-h-0 ${
                   isConflict ? "ring-1 ring-destructive/60" : ""
                 } ${isPre ? "border-dashed border-muted-foreground/60 bg-muted/60" : ""}`}
                 style={isPre ? undefined : colorBlockStyle(profColor)}
@@ -198,10 +216,10 @@ export function WeekScheduleByRoomCard() {
                   {crosses && <span className="ml-1 opacity-70">↕</span>}
                 </div>
                 <div className="truncate opacity-80">{prof?.full_name ?? "—"}</div>
-                {isPre && <div className="mt-0.5 text-[10px] font-medium text-muted-foreground">Pré-reserva</div>}
+                {isPre && <div className="mt-0.5 text-[11px] font-medium text-muted-foreground">Pré-reserva</div>}
                 {isConflict && (
-                  <div className="mt-0.5 flex items-center gap-0.5 text-[10px] font-medium text-destructive">
-                    <AlertTriangle className="h-2.5 w-2.5" />
+                  <div className="mt-0.5 flex items-center gap-0.5 text-[11px] font-medium text-destructive">
+                    <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
                     Conflito
                   </div>
                 )}
@@ -240,17 +258,18 @@ export function WeekScheduleByRoomCard() {
                   Nenhuma reserva nesta semana.
                 </p>
               ) : (
-                <div className="p-2">
+                <WeekGridScroller key={weekStart.toISOString()}>
                   {/* Cabeçalho de dias */}
-                  <div className="grid gap-1" style={{ gridTemplateColumns: "70px repeat(7, minmax(0, 1fr))" }}>
-                    <div />
+                  <div className="grid gap-1" style={{ gridTemplateColumns: GRID_COLUMNS }}>
+                    <div data-corner className="sticky left-0 z-[1] bg-card" />
                     {days.map((d, di) => {
                       const dayKey = format(d, "yyyy-MM-dd");
                       const isToday = dayKey === format(new Date(), "yyyy-MM-dd");
                       return (
                         <div
                           key={dayKey}
-                          className={`mb-1 text-center text-[10px] uppercase ${
+                          data-today={isToday || undefined}
+                          className={`mb-1 text-center text-[11px] uppercase ${
                             isToday ? "font-semibold text-primary-ink" : "text-muted-foreground"
                           }`}
                         >
@@ -270,12 +289,12 @@ export function WeekScheduleByRoomCard() {
                       <div
                         key={row.key}
                         className="grid gap-1 border-t border-border/30 py-1"
-                        style={{ gridTemplateColumns: "70px repeat(7, minmax(0, 1fr))" }}
+                        style={{ gridTemplateColumns: GRID_COLUMNS }}
                       >
-                        <div className="flex flex-col justify-center pr-1 text-[10px]">
+                        <div className="sticky left-0 z-[1] flex flex-col justify-center bg-card pl-2 pr-1 text-[11px] leading-tight">
                           <span className="font-medium text-foreground/80">{row.label}</span>
                           {shiftRange && (
-                            <span className="text-[10px] text-muted-foreground">{shiftRange}</span>
+                            <span className="text-[11px] text-muted-foreground">{shiftRange}</span>
                           )}
                         </div>
                         {days.map((d) => {
@@ -287,7 +306,7 @@ export function WeekScheduleByRoomCard() {
                           return (
                             <div key={dayKey} className="min-h-[44px] space-y-1">
                               {items.length === 0 ? (
-                                <div className="flex h-full min-h-[44px] items-center justify-center rounded border border-dashed border-border/40 text-[10px] text-muted-foreground">
+                                <div className="flex h-full min-h-[44px] items-center justify-center rounded border border-dashed border-border/40 text-[11px] text-muted-foreground">
                                   —
                                 </div>
                               ) : (
@@ -309,7 +328,7 @@ export function WeekScheduleByRoomCard() {
                       </div>
                     );
                   })}
-                </div>
+                </WeekGridScroller>
               )}
             </div>
           );

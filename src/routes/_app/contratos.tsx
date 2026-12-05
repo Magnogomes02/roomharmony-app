@@ -7,6 +7,7 @@ import { SignatureRequestDialog } from "@/components/SignatureRequestDialog";
 import { ContractAddendumDialog } from "@/components/ContractAddendumDialog";
 import {
   formatDateOnlyBR,
+  formatDateTimeBR,
   dateOnlyToLocalNoonISOString,
   getMonthIndexFromDateOnly,
   getYearFromDateOnly,
@@ -62,6 +63,9 @@ import { buildReceiptAuthenticationCode } from "@/lib/receiptPdf";
 import { createNotification } from "@/lib/notifications";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { SortableTableHead } from "@/components/SortableTableHead";
+import {
+  CardActions, CardSort, FiltersToggle, TableRowActions, type RowAction,
+} from "@/components/ResponsiveRecords";
 import { useTableSort } from "@/hooks/useTableSort";
 
 
@@ -140,6 +144,9 @@ function plural(n: number, singular: string, pluralForm: string) {
   return `${n} ${n === 1 ? singular : pluralForm}`;
 }
 
+/** Filtro de status com que a lista abre (e para o qual "Limpar filtros" volta). */
+const DEFAULT_STATUS_FILTER = "ativo";
+
 /** Janela, em dias, em que o gestor é chamado a decidir sobre a renovação. */
 const RENEWAL_WINDOW_DAYS = 30;
 
@@ -170,8 +177,23 @@ function renewalChipLabel(info: RenewalInfo): string {
   return `Renova em ${info.days} dias`;
 }
 
+/** Efeito de não renovar: pré-reservas do contrato que seriam liberadas. */
+interface RenewalImpact { contractId: string; count: number; first: string | null; last: string | null }
+
+/** Trecho "N pré-reservas (de dd/mm a dd/mm)"; null quando não há pré-reservas a liberar. */
+function prebookingsReleaseText(impact: RenewalImpact | null): { count: number; range: string } | null {
+  if (!impact || impact.count <= 0) return null;
+  const first = impact.first ? formatDateTimeBR(impact.first) : "";
+  const last = impact.last ? formatDateTimeBR(impact.last) : "";
+  if (!first || !last) return { count: impact.count, range: "" };
+  const sameYear = first.slice(6) === last.slice(6);
+  const fmt = (d: string) => (sameYear ? d.slice(0, 5) : d);
+  const range = first === last ? `em ${fmt(first)}` : `de ${fmt(first)} a ${fmt(last)}`;
+  return { count: impact.count, range };
+}
+
 const chipBase =
-  "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 text-xs font-medium transition-colors max-md:min-h-10";
+  "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 text-xs font-medium transition-colors max-md:min-h-11";
 
 /** Selos de renovação e de agenda pendente, exibidos sob a vigência do contrato. */
 function RenewalChips({
@@ -190,17 +212,21 @@ function RenewalChips({
   const showAddendum = contract.status === "ativo" && !!pendingAddendum;
   if (!info && !showAgenda && !showAddendum) return null;
 
+  // Vencido: texto em foreground (contraste mínimo de 4,5:1); o alerta fica no ícone e na borda.
   const tone =
     info?.kind === "nao_renova"
       ? "border-border bg-muted text-foreground"
       : info?.kind === "atrasado"
-        ? "border-destructive/40 bg-destructive/10 text-destructive"
+        ? "border-destructive/40 bg-destructive/10 text-foreground"
         : "border-warning/40 bg-warning/10 text-warning-ink";
-  const Icon = info?.kind === "nao_renova" ? CalendarX : CalendarClock;
+  const Icon = info?.kind === "nao_renova" ? CalendarX : info?.kind === "atrasado" ? AlertTriangle : CalendarClock;
+  const iconTone = info?.kind === "atrasado" ? "text-destructive" : "";
   const hint =
     info?.kind === "nao_renova"
       ? "Marcado para não renovar. Clique para ver ou desfazer."
-      : "Sem decisão, renova automaticamente no vencimento. Clique para decidir.";
+      : info?.kind === "atrasado"
+        ? "Já venceu e não renova sozinho. Clique para decidir."
+        : "Sem decisão, renova automaticamente no vencimento. Clique para decidir.";
 
   return (
     <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -230,12 +256,12 @@ function RenewalChips({
           title={hint}
           className={cn(chipBase, tone, "cursor-pointer hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring")}
         >
-          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Icon className={cn("h-3.5 w-3.5 shrink-0", iconTone)} aria-hidden="true" />
           {renewalChipLabel(info)}
         </button>
       ) : (
         <span className={cn(chipBase, tone)}>
-          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Icon className={cn("h-3.5 w-3.5 shrink-0", iconTone)} aria-hidden="true" />
           {renewalChipLabel(info)}
         </span>
       ))}
@@ -315,7 +341,7 @@ function ScheduleTimeline({
           style={{ left: pct(Math.max(startMin, TIMELINE_START_MIN)), width: width(Math.max(startMin, TIMELINE_START_MIN), Math.min(endMin, TIMELINE_END_MIN)) }}
         />
       </div>
-      <div className="relative h-3 w-full text-[10px] text-muted-foreground">
+      <div className="relative h-4 w-full text-[11px] leading-4 text-muted-foreground">
         {ticks.map((h) => (
           <span key={h} className="absolute -translate-x-1/2" style={{ left: pct(h * 60) }}>{h}h</span>
         ))}
@@ -334,7 +360,7 @@ function ContratosPage() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("ativo");
+  const [statusFilter, setStatusFilter] = useState(DEFAULT_STATUS_FILTER);
   const [roomFilter, setRoomFilter] = useState("todos");
   const [startMonthFilter, setStartMonthFilter] = useState("todos");
   const [startYearFilter, setStartYearFilter] = useState("todos");
@@ -342,6 +368,7 @@ function ContratosPage() {
   const [endYearFilter, setEndYearFilter] = useState("todos");
   const [minValueFilter, setMinValueFilter] = useState("");
   const [maxValueFilter, setMaxValueFilter] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Contract | null>(null);
@@ -370,9 +397,10 @@ function ContratosPage() {
   const [cancelReason, setCancelReason] = useState("");
   const [cancelling, setCancelling] = useState(false);
 
-  const [renewalFilter, setRenewalFilter] = useState<"todos" | "a_vencer" | "agenda">("todos");
+  const [renewalFilter, setRenewalFilter] = useState<"todos" | "a_vencer" | "vencidos" | "agenda">("todos");
   const [renewTarget, setRenewTarget] = useState<Contract | null>(null);
   const [renewPreview, setRenewPreview] = useState<{ termLabel: string; newEnd: string } | null>(null);
+  const [renewImpact, setRenewImpact] = useState<RenewalImpact | null>(null);
   const [renewReason, setRenewReason] = useState("");
   const [renewSaving, setRenewSaving] = useState(false);
   const [agendaBusyId, setAgendaBusyId] = useState<string | null>(null);
@@ -706,7 +734,12 @@ function ContratosPage() {
     setRenewTarget(c);
     setRenewReason("");
     setRenewPreview(null);
+    setRenewImpact(null);
     if (!c.end_date) return;
+    // Efeito de não renovar (somente leitura): pré-reservas do contrato que seriam liberadas.
+    if (getRenewalInfo(c)?.kind === "pendente") {
+      void loadRenewalImpact(c.id);
+    }
     try {
       const { data } = await supabase
         .from("contract_renewals")
@@ -731,6 +764,29 @@ function ContratosPage() {
     }
   }
 
+  async function loadRenewalImpact(contractId: string) {
+    try {
+      const base = () => supabase
+        .from("bookings")
+        .select("start_at", { count: "exact" })
+        .eq("contract_id", contractId)
+        .eq("status", "pre_reserva");
+      const [first, last] = await Promise.all([
+        base().order("start_at", { ascending: true }).limit(1),
+        base().order("start_at", { ascending: false }).limit(1),
+      ]);
+      if (first.error || last.error) return;
+      setRenewImpact({
+        contractId,
+        count: first.count ?? 0,
+        first: (first.data?.[0]?.start_at as string | undefined) ?? null,
+        last: (last.data?.[0]?.start_at as string | undefined) ?? null,
+      });
+    } catch {
+      // sem a prévia do efeito: o diálogo segue com o texto geral
+    }
+  }
+
   async function confirmNonRenewal() {
     if (!renewTarget) return;
     setRenewSaving(true);
@@ -742,15 +798,69 @@ function ContratosPage() {
       if (error) throw error;
       toast.success("Contrato marcado para não renovar", {
         description: renewTarget.end_date
-          ? `Ele encerra em ${formatDateOnlyBR(renewTarget.end_date)}. Você pode desfazer até lá.`
+          ? `Ele encerra em ${formatDateOnlyBR(renewTarget.end_date)}. Você pode desfazer até essa data.`
           : undefined,
       });
       setRenewTarget(null);
       await load();
     } catch (err) {
-      toast.error("Não foi possível marcar a não renovação", { description: errorMessage(err) });
+      toast.error("Não foi possível marcar o contrato para não renovar", { description: errorMessage(err) });
     } finally {
       setRenewSaving(false);
+    }
+  }
+
+  /** Contrato já vencido: marca a não renovação e roda o processamento para encerrá-lo na hora. */
+  async function closeOverdueContract() {
+    if (!renewTarget) return;
+    const target = renewTarget;
+    const endBR = target.end_date ? formatDateOnlyBR(target.end_date) : "—";
+    const value = Number(target.monthly_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+    // Encerra na hora: depois disso não há "desfazer" (undo_non_renewal só vale para contrato ativo).
+    const ok = await ask({
+      title: `Encerrar o contrato de ${target.professional?.full_name ?? "profissional não identificado"}?`,
+      description: `Contrato de ${value} por mês, vencido em ${endBR}. O contrato passa a Encerrado agora, sem multa nem perda; não dá para desfazer por aqui.`,
+      confirmLabel: "Encerrar contrato",
+      destructive: true,
+    });
+    if (!ok) return;
+    setRenewSaving(true);
+    try {
+      const { error } = await supabase.rpc("flag_non_renewal", {
+        _contract_id: target.id,
+        _reason: renewReason.trim() || undefined,
+      });
+      if (error) throw error;
+    } catch (err) {
+      toast.error("Não foi possível encerrar o contrato", { description: errorMessage(err) });
+      setRenewSaving(false);
+      return;
+    }
+
+    // Segunda etapa: o encerramento em si. Se falhar, a marcação já foi gravada e o
+    // processamento diário conclui o encerramento.
+    let closed = false;
+    try {
+      const { error } = await supabase.rpc("process_contract_renewals");
+      if (error) throw error;
+      const { data } = await supabase.from("contracts").select("status").eq("id", target.id).maybeSingle();
+      closed = data?.status === "encerrado";
+    } catch {
+      closed = false;
+    }
+
+    setRenewTarget(null);
+    await load();
+    setRenewSaving(false);
+    const who = target.professional?.full_name ?? "O contrato";
+    if (closed) {
+      toast.success("Contrato encerrado", {
+        description: `${who}: o contrato não renova e saiu da lista de ativos.`,
+      });
+    } else {
+      toast.warning("Contrato marcado para encerrar", {
+        description: "Não conseguimos concluir o encerramento agora. Ele será concluído no próximo processamento diário.",
+      });
     }
   }
 
@@ -1136,10 +1246,8 @@ function ContratosPage() {
     const maxV = maxValueFilter ? Number(maxValueFilter) : null;
     return contracts.filter((c) => {
       if (statusFilter !== "todos" && c.status !== statusFilter) return false;
-      if (renewalFilter === "a_vencer") {
-        const info = getRenewalInfo(c);
-        if (!info || info.kind === "nao_renova") return false;
-      }
+      if (renewalFilter === "a_vencer" && getRenewalInfo(c)?.kind !== "pendente") return false;
+      if (renewalFilter === "vencidos" && getRenewalInfo(c)?.kind !== "atrasado") return false;
       if (renewalFilter === "agenda" && !c.agenda_pending) return false;
       if (roomFilter !== "todos") {
         if (!(c.schedules ?? []).some((s) => s.room_id === roomFilter)) return false;
@@ -1173,18 +1281,32 @@ function ContratosPage() {
     });
   }, [contracts, search, statusFilter, renewalFilter, roomFilter, startMonthFilter, startYearFilter, endMonthFilter, endYearFilter, minValueFilter, maxValueFilter, roomMap]);
 
-  // Pendências de renovação: contratos ativos a vencer (ou vencidos) sem decisão e agendas por gerar.
-  const pendingDecisionCount = useMemo(
-    () => contracts.filter((c) => {
-      const info = getRenewalInfo(c);
-      return info !== null && info.kind !== "nao_renova";
-    }).length,
+  // Pendências de renovação. Vencidos e a vencer são coisas diferentes: quem a vencer renova sozinho
+  // se nada for feito; quem já venceu e continua ativo não renova e precisa de decisão.
+  const overdueCount = useMemo(
+    () => contracts.filter((c) => getRenewalInfo(c)?.kind === "atrasado").length,
+    [contracts],
+  );
+  const upcomingCount = useMemo(
+    () => contracts.filter((c) => getRenewalInfo(c)?.kind === "pendente").length,
     [contracts],
   );
   const agendaPendingCount = useMemo(
     () => contracts.filter((c) => c.status === "ativo" && c.agenda_pending).length,
     [contracts],
   );
+
+  // Se o último contrato da pendência foi resolvido, o filtro some junto com a faixa: volta para "todos".
+  useEffect(() => {
+    if (loading) return;
+    if (
+      (renewalFilter === "vencidos" && overdueCount === 0) ||
+      (renewalFilter === "a_vencer" && upcomingCount === 0) ||
+      (renewalFilter === "agenda" && agendaPendingCount === 0)
+    ) {
+      setRenewalFilter("todos");
+    }
+  }, [loading, renewalFilter, overdueCount, upcomingCount, agendaPendingCount]);
 
   const tableSort = useTableSort<Contract>("contratos", {
     profissional: (c) => c.professional?.full_name,
@@ -1223,7 +1345,7 @@ function ContratosPage() {
 
   function clearFilters() {
     setSearch("");
-    setStatusFilter("ativo");
+    setStatusFilter(DEFAULT_STATUS_FILTER);
     setRenewalFilter("todos");
     setRoomFilter("todos");
     setStartMonthFilter("todos");
@@ -1260,6 +1382,98 @@ function ContratosPage() {
     }).join("\n");
   }
 
+  async function downloadContractPdf(c: Contract) {
+    if (!c.professional) { toast.error("Dados incompletos para gerar o PDF"); return; }
+    const firstRoomId = c.schedules?.[0]?.room_id;
+    const roomName = firstRoomId
+      ? (roomMap.get(firstRoomId)?.name ?? "—")
+      : "—";
+    try {
+      await generateContractPdf({
+        professional: c.professional,
+        room: { name: summarizeSchedules(c.schedules) !== "—" ? summarizeSchedules(c.schedules) : roomName },
+        start_date: c.start_date, end_date: c.end_date,
+        monthly_value: Number(c.monthly_value),
+        extra_clauses: c.extra_clauses, notes: c.notes,
+        locador_name: c.locador_name, signed_by_name: c.signed_by_name,
+        signed_at: c.signed_at,
+        template_id: c.template_id,
+        due_day: c.due_day,
+        schedules_summary: summarizeSchedules(c.schedules),
+        schedules_detail: detailSchedules(c.schedules),
+      });
+
+      await logAudit("contract.pdf_download", c.id);
+    } catch (err) {
+      toast.error("Erro ao gerar PDF", {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+  }
+
+  /** Ações de um contrato, usadas pela linha da tabela e pelo cartão do celular. */
+  function contractActions(c: Contract): RowAction[] {
+    const list: RowAction[] = [
+      { key: "pdf", label: "Baixar PDF", icon: FileDown, onSelect: () => void downloadContractPdf(c) },
+      { key: "anexos", label: "Anexos", icon: Paperclip, onSelect: () => openAttachments(c) },
+    ];
+    if (canEdit && (c.status === "ativo" || c.status === "rascunho")) {
+      list.push({
+        key: "assinatura", label: "Assinatura pelo celular", shortLabel: "Assinatura",
+        icon: PenLine, onSelect: () => setSignatureContract(c),
+      });
+    }
+    if (canEdit && c.status === "ativo") {
+      list.push({
+        key: "aditivo", label: "Aditivo contratual (reajuste, turnos e salas)", shortLabel: "Aditivo",
+        icon: TrendingUp, onSelect: () => openAddendum(c),
+      });
+    }
+    if (canEdit) {
+      list.push({ key: "editar", label: "Editar", icon: Pencil, onSelect: () => openEdit(c) });
+    }
+    if (canEdit && c.status !== "cancelado") {
+      list.push({
+        key: "cancelar", label: "Cancelar contrato", icon: Ban, destructive: true,
+        onSelect: () => openCancelContract(c),
+      });
+    }
+    if (canEdit) {
+      list.push({
+        key: "excluir", label: "Excluir contrato", icon: Trash2, destructive: true,
+        onSelect: () => openDeleteContract(c),
+      });
+    }
+    return list;
+  }
+
+  function renewalChips(c: Contract) {
+    return (
+      <RenewalChips
+        contract={c}
+        canEdit={canEdit}
+        agendaBusy={agendaBusyId === c.id}
+        pendingAddendum={pendingAddenda.get(c.id)}
+        onDecide={() => openRenewal(c)}
+        onGenerateAgenda={() => generateAgenda(c)}
+        onOpenAddendum={() => openAddendum(c)}
+      />
+    );
+  }
+
+  // conta só o que foi mudado em relação ao padrão com que a tela abre
+  const activeFilterCount = [
+    statusFilter !== DEFAULT_STATUS_FILTER,
+    roomFilter !== "todos",
+    startMonthFilter !== "todos",
+    startYearFilter !== "todos",
+    endMonthFilter !== "todos",
+    endYearFilter !== "todos",
+    minValueFilter !== "",
+    maxValueFilter !== "",
+  ].filter(Boolean).length;
+  const hiddenOnMobile = filtersOpen ? "" : "max-md:hidden";
+
 
   const addendumLive = addendumContract
     ? (contracts.find((x) => x.id === addendumContract.id) ?? addendumContract)
@@ -1287,67 +1501,108 @@ function ContratosPage() {
         </CardContent></Card>
       )}
 
-      {canEdit && (pendingDecisionCount > 0 || agendaPendingCount > 0) && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3"
-        >
-          <CalendarClock className="h-5 w-5 shrink-0" aria-hidden="true" />
-          <div className="min-w-[16rem] flex-1 space-y-0.5 text-sm">
-            {pendingDecisionCount > 0 && (
-              <p>
+      {canEdit && (overdueCount > 0 || upcomingCount > 0 || agendaPendingCount > 0) && (
+        <div className="space-y-3">
+          {overdueCount > 0 && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-foreground"
+            >
+              <AlertTriangle className="h-5 w-5 shrink-0 text-destructive" aria-hidden="true" />
+              <p className="min-w-[14rem] flex-1 text-sm">
                 <span className="font-medium">
-                  {pendingDecisionCount} {pendingDecisionCount === 1 ? "contrato vence" : "contratos vencem"} em até {RENEWAL_WINDOW_DAYS} dias ou já {pendingDecisionCount === 1 ? "venceu" : "venceram"}, sem decisão.
+                  {overdueCount === 1
+                    ? "1 contrato vencido e ainda ativo: precisa de decisão."
+                    : `${overdueCount} contratos vencidos e ainda ativos: precisam de decisão.`}
                 </span>{" "}
-                <span className="text-muted-foreground">Sem ação, renovam sozinhos no vencimento.</span>
+                Edite as datas para manter ou encerre o contrato.
               </p>
-            )}
-            {agendaPendingCount > 0 && (
-              <p>
-                <span className="font-medium">
-                  {agendaPendingCount} {agendaPendingCount === 1 ? "contrato renovado aguarda" : "contratos renovados aguardam"} a geração da agenda.
-                </span>
-              </p>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {pendingDecisionCount > 0 && (
               <Button
                 size="sm"
-                variant={renewalFilter === "a_vencer" ? "default" : "outline"}
-                aria-pressed={renewalFilter === "a_vencer"}
-                onClick={() => setRenewalFilter(renewalFilter === "a_vencer" ? "todos" : "a_vencer")}
+                className="max-md:min-h-11"
+                variant={renewalFilter === "vencidos" ? "default" : "outline"}
+                aria-pressed={renewalFilter === "vencidos"}
+                onClick={() => setRenewalFilter(renewalFilter === "vencidos" ? "todos" : "vencidos")}
               >
-                {renewalFilter === "a_vencer" ? "Mostrar todos" : "Ver contratos a vencer"}
+                {renewalFilter === "vencidos" ? "Mostrar todos" : "Ver vencidos"}
               </Button>
-            )}
-            {agendaPendingCount > 0 && (
-              <Button
-                size="sm"
-                variant={renewalFilter === "agenda" ? "default" : "outline"}
-                aria-pressed={renewalFilter === "agenda"}
-                onClick={() => setRenewalFilter(renewalFilter === "agenda" ? "todos" : "agenda")}
-              >
-                {renewalFilter === "agenda" ? "Mostrar todos" : "Ver agendas pendentes"}
-              </Button>
-            )}
-          </div>
+            </div>
+          )}
+          {(upcomingCount > 0 || agendaPendingCount > 0) && (
+            <div
+              role="status"
+              className="space-y-3 rounded-xl border border-warning/50 bg-warning/10 px-4 py-3"
+            >
+              {upcomingCount > 0 && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+                  <CalendarClock className="h-5 w-5 shrink-0 text-warning-ink" aria-hidden="true" />
+                  <p className="min-w-[14rem] flex-1 text-sm">
+                    <span className="font-medium">
+                      {upcomingCount === 1
+                        ? `1 contrato vence em até ${RENEWAL_WINDOW_DAYS} dias:`
+                        : `${upcomingCount} contratos vencem em até ${RENEWAL_WINDOW_DAYS} dias:`}
+                    </span>{" "}
+                    <span className="text-muted-foreground">
+                      {upcomingCount === 1 ? "renova sozinho" : "renovam sozinhos"} se nada for feito.
+                    </span>
+                  </p>
+                  <Button
+                    size="sm"
+                    className="max-md:min-h-11"
+                    variant={renewalFilter === "a_vencer" ? "default" : "outline"}
+                    aria-pressed={renewalFilter === "a_vencer"}
+                    onClick={() => setRenewalFilter(renewalFilter === "a_vencer" ? "todos" : "a_vencer")}
+                  >
+                    {renewalFilter === "a_vencer" ? "Mostrar todos" : "Ver contratos a vencer"}
+                  </Button>
+                </div>
+              )}
+              {agendaPendingCount > 0 && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+                  <CalendarPlus className="h-5 w-5 shrink-0 text-warning-ink" aria-hidden="true" />
+                  <p className="min-w-[14rem] flex-1 text-sm">
+                    <span className="font-medium">
+                      {agendaPendingCount} {agendaPendingCount === 1 ? "contrato renovado aguarda" : "contratos renovados aguardam"} a geração da agenda.
+                    </span>
+                  </p>
+                  <Button
+                    size="sm"
+                    className="max-md:min-h-11"
+                    variant={renewalFilter === "agenda" ? "default" : "outline"}
+                    aria-pressed={renewalFilter === "agenda"}
+                    onClick={() => setRenewalFilter(renewalFilter === "agenda" ? "todos" : "agenda")}
+                  >
+                    {renewalFilter === "agenda" ? "Mostrar todos" : "Ver agendas pendentes"}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
-      <Card>
-        <CardContent className="p-4 space-y-4">
+      {/* No celular o cartão externo some, para os cartões da lista não ficarem aninhados. */}
+      <Card className="max-md:border-0 max-md:bg-transparent max-md:shadow-none">
+        <CardContent className="space-y-4 p-4 max-md:p-0">
           <div className="grid gap-3 md:grid-cols-3">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                placeholder="Buscar por profissional, sala ou status..."
-                className="pl-9" value={search}
-                onChange={(e) => setSearch(e.target.value)}
+            <div className="flex gap-2 md:contents">
+              <div className="relative min-w-0 flex-1">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  placeholder="Buscar contrato..."
+                  aria-label="Buscar por profissional, sala ou status"
+                  className="pl-9" value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <FiltersToggle
+                count={activeFilterCount} open={filtersOpen}
+                onToggle={() => setFiltersOpen((v) => !v)}
+                controls="contratos-filtro-status contratos-filtro-sala contratos-filtro-datas contratos-filtro-valores"
               />
             </div>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger><SelectValue placeholder="Status" /></SelectTrigger>
+              <SelectTrigger id="contratos-filtro-status" aria-label="Status" className={hiddenOnMobile}><SelectValue placeholder="Status" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="todos">Todos os status</SelectItem>
                 <SelectItem value="rascunho">Rascunho</SelectItem>
@@ -1357,7 +1612,7 @@ function ContratosPage() {
               </SelectContent>
             </Select>
             <Select value={roomFilter} onValueChange={setRoomFilter}>
-              <SelectTrigger><SelectValue placeholder="Sala" /></SelectTrigger>
+              <SelectTrigger id="contratos-filtro-sala" aria-label="Sala" className={hiddenOnMobile}><SelectValue placeholder="Sala" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="todos">Todas as salas</SelectItem>
                 {rooms.map((r) => (
@@ -1367,7 +1622,7 @@ function ContratosPage() {
             </Select>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-4">
+          <div id="contratos-filtro-datas" className={cn("grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-3", hiddenOnMobile)}>
             <Select value={startMonthFilter} onValueChange={setStartMonthFilter}>
               <SelectTrigger><SelectValue placeholder="Mês início" /></SelectTrigger>
               <SelectContent>
@@ -1406,7 +1661,7 @@ function ContratosPage() {
             </Select>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-[1fr_1fr_auto] md:items-end">
+          <div id="contratos-filtro-valores" className={cn("grid grid-cols-2 gap-3 md:grid-cols-[1fr_1fr_auto] md:items-end", hiddenOnMobile)}>
             <div>
               <Label htmlFor="f-valor-minimo-r" className="text-xs text-muted-foreground">Valor mínimo (R$)</Label>
               <Input id="f-valor-minimo-r"
@@ -1425,17 +1680,76 @@ function ContratosPage() {
                 onChange={(e) => setMaxValueFilter(e.target.value)}
               />
             </div>
-            <Button variant="outline" onClick={clearFilters}>
+            <Button variant="outline" className="max-md:col-span-2" onClick={clearFilters}>
               <X className="mr-2 h-4 w-4" /> Limpar filtros
             </Button>
           </div>
 
-          <p className="text-xs text-muted-foreground">
-            Exibindo {filtered.length} de {contracts.length} contratos
-          </p>
+          <div className="flex items-center gap-2">
+            <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+              Exibindo {filtered.length} de {contracts.length} contratos
+            </p>
+            <div className="md:hidden">
+              <CardSort
+                sort={tableSort} label="Ordenar contratos por"
+                options={[
+                  { value: "profissional", label: "Por profissional" },
+                  { value: "salas", label: "Por salas" },
+                  { value: "vigencia", label: "Por vigência" },
+                  { value: "valor", label: "Por valor" },
+                  { value: "status", label: "Por status" },
+                ]}
+              />
+            </div>
+          </div>
 
+          {/* Celular: um cartão por contrato */}
+          <ul className="space-y-3 md:hidden">
+            {loading ? (
+              <li className="rounded-xl border bg-card p-6 text-center text-sm text-muted-foreground">Carregando...</li>
+            ) : filtered.length === 0 ? (
+              <li className="rounded-xl border bg-card p-6 text-center text-sm text-muted-foreground">Nenhum contrato encontrado.</li>
+            ) : sortedContracts.map((c) => {
+              const name = c.professional?.full_name ?? "—";
+              return (
+                <li key={c.id} className="space-y-3 rounded-xl border bg-card p-3 text-card-foreground shadow">
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <h2 className="min-w-0 break-words font-sans text-base font-semibold">{name}</h2>
+                      <Badge variant={statusVariant[c.status] ?? "secondary"} className="shrink-0 whitespace-nowrap">
+                        {labelOf(CONTRACT_STATUS_LABELS, c.status)}
+                      </Badge>
+                    </div>
+                    <p className="break-words text-sm text-muted-foreground">{summarizeSchedules(c.schedules)}</p>
+                  </div>
+                  <div>
+                    <dl className="flex flex-wrap justify-between gap-x-3 gap-y-2 text-sm tabular-nums">
+                      <div>
+                        <dt className="text-xs text-muted-foreground">Vigência</dt>
+                        <dd>
+                          {formatDateOnlyBR(c.start_date)}
+                          {c.end_date && <> – {formatDateOnlyBR(c.end_date)}</>}
+                        </dd>
+                      </div>
+                      <div className="ml-auto text-right">
+                        <dt className="text-xs text-muted-foreground">Valor mensal</dt>
+                        <dd className="font-semibold">
+                          {Number(c.monthly_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
+                        </dd>
+                      </div>
+                    </dl>
+                    {renewalChips(c)}
+                  </div>
+                  <CardActions
+                    actions={contractActions(c)} subject={name}
+                    preferred={["assinatura", "aditivo", "editar", "pdf", "anexos"]}
+                  />
+                </li>
+              );
+            })}
+          </ul>
 
-          <div className="rounded-md border">
+          <div className="rounded-md border max-md:hidden">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1461,15 +1775,7 @@ function ContratosPage() {
                         {formatDateOnlyBR(c.start_date)}
                         {c.end_date && <> – {formatDateOnlyBR(c.end_date)}</>}
                       </div>
-                      <RenewalChips
-                        contract={c}
-                        canEdit={canEdit}
-                        agendaBusy={agendaBusyId === c.id}
-                        pendingAddendum={pendingAddenda.get(c.id)}
-                        onDecide={() => openRenewal(c)}
-                        onGenerateAgenda={() => generateAgenda(c)}
-                        onOpenAddendum={() => openAddendum(c)}
-                      />
+                      {renewalChips(c)}
                     </TableCell>
                     <TableCell>
                       {Number(c.monthly_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
@@ -1478,86 +1784,7 @@ function ContratosPage() {
                       <Badge variant={statusVariant[c.status] ?? "secondary"}>{labelOf(CONTRACT_STATUS_LABELS, c.status)}</Badge>
                     </TableCell>
                     <TableCell className="text-right">
-                      <div className="flex justify-end gap-1">
-                        <Button
-                          size="icon" variant="ghost" title="Baixar PDF"
-                          onClick={async () => {
-                            if (!c.professional) { toast.error("Dados incompletos para gerar o PDF"); return; }
-                            const firstRoomId = c.schedules?.[0]?.room_id;
-                            const roomName = firstRoomId
-                              ? (roomMap.get(firstRoomId)?.name ?? "—")
-                              : "—";
-                            try {
-                              await generateContractPdf({
-                                professional: c.professional,
-                                room: { name: summarizeSchedules(c.schedules) !== "—" ? summarizeSchedules(c.schedules) : roomName },
-                                start_date: c.start_date, end_date: c.end_date,
-                                monthly_value: Number(c.monthly_value),
-                                extra_clauses: c.extra_clauses, notes: c.notes,
-                                locador_name: c.locador_name, signed_by_name: c.signed_by_name,
-                                signed_at: c.signed_at,
-                                template_id: c.template_id,
-                                due_day: c.due_day,
-                                schedules_summary: summarizeSchedules(c.schedules),
-                                schedules_detail: detailSchedules(c.schedules),
-                              });
-
-
-                              await logAudit("contract.pdf_download", c.id);
-                            } catch (err) {
-                              toast.error("Erro ao gerar PDF", {
-                                description: err instanceof Error ? err.message : undefined,
-                              });
-                            }
-                          }}
-                        >
-                          <FileDown className="h-4 w-4" />
-                        </Button>
-                        <Button size="icon" variant="ghost" onClick={() => openAttachments(c)} title="Anexos">
-                          <Paperclip className="h-4 w-4" />
-                        </Button>
-                        {canEdit && (c.status === "ativo" || c.status === "rascunho") && (
-                          <Button
-                            size="icon" variant="ghost" onClick={() => setSignatureContract(c)}
-                            title="Assinatura pelo celular" aria-label="Enviar o contrato para assinatura pelo celular"
-                          >
-                            <PenLine className="h-4 w-4" />
-                          </Button>
-                        )}
-                        {canEdit && c.status === "ativo" && (
-                          <Button
-                            size="icon" variant="ghost" onClick={() => openAddendum(c)}
-                            title="Aditivo contratual (reajuste, turnos e salas)" aria-label="Aditivo contratual"
-                          >
-                            <TrendingUp className="h-4 w-4" />
-                          </Button>
-                        )}
-                        {canEdit && (
-                          <Button size="icon" variant="ghost" onClick={() => openEdit(c)} title="Editar">
-                            <Pencil className="h-4 w-4" />
-                          </Button>
-                        )}
-                        {canEdit && c.status !== "cancelado" && (
-                          <Button
-                            size="icon" variant="ghost"
-                            onClick={() => openCancelContract(c)}
-                            title="Cancelar contrato"
-                            className="text-destructive hover:text-destructive"
-                          >
-                            <Ban className="h-4 w-4" />
-                          </Button>
-                        )}
-                        {canEdit && (
-                          <Button
-                            size="icon" variant="ghost"
-                            onClick={() => openDeleteContract(c)}
-                            title="Excluir contrato"
-                            className="text-destructive hover:text-destructive"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        )}
-                      </div>
+                      <TableRowActions actions={contractActions(c)} subject={c.professional?.full_name ?? "contrato"} />
                     </TableCell>
                   </TableRow>
                 ))}
@@ -2180,65 +2407,104 @@ function ContratosPage() {
           {renewTarget && (() => {
             const info = getRenewalInfo(renewTarget);
             const flagged = renewTarget.renewal_decision === "nao_renovar";
+            const overdue = info?.kind === "atrasado";
+            const flaggedPastDue = flagged && info?.kind === "nao_renova" && info.days < 0;
             const value = Number(renewTarget.monthly_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+            const endBR = renewTarget.end_date ? formatDateOnlyBR(renewTarget.end_date) : "—";
+            const release = prebookingsReleaseText(renewImpact?.contractId === renewTarget.id ? renewImpact : null);
+            const ago = info && info.days === -1 ? "ontem" : info ? `há ${Math.abs(info.days)} dias` : "";
             return (
               <>
                 <DialogHeader>
-                  <DialogTitle className="font-serif">Renovação do contrato</DialogTitle>
+                  <DialogTitle className="font-serif">{overdue ? "Contrato vencido" : "Renovação do contrato"}</DialogTitle>
                   <DialogDescription>
-                    {renewTarget.professional?.full_name ?? "—"} · vigência até{" "}
-                    {renewTarget.end_date ? formatDateOnlyBR(renewTarget.end_date) : "—"}
-                    {info ? ` (${renewalChipLabel(info).toLowerCase()})` : ""}
+                    {renewTarget.professional?.full_name ?? "—"} ·{" "}
+                    {overdue
+                      ? `venceu ${ago}, em ${endBR}`
+                      : <>vigência até {endBR}{info ? ` (${renewalChipLabel(info).toLowerCase()})` : ""}</>}
                   </DialogDescription>
                 </DialogHeader>
 
                 {flagged ? (
                   <div className="space-y-3 text-sm">
                     <p>
-                      Este contrato está marcado para <strong>não renovar</strong>. Ele será encerrado
-                      após o vencimento, sem multa e sem lançar perda financeira.
+                      {flaggedPastDue
+                        ? <>Este contrato está marcado para <strong>não renovar</strong> e o vencimento já passou. Ele será encerrado no próximo processamento diário, sem multa e sem lançar perda financeira.</>
+                        : <>Este contrato está marcado para <strong>não renovar</strong>. Ele será encerrado
+                          após o vencimento, sem multa e sem lançar perda financeira.</>}
                     </p>
                     {renewTarget.non_renewal_reason && (
                       <p className="text-muted-foreground">Motivo informado: {renewTarget.non_renewal_reason}</p>
                     )}
-                    <p className="text-muted-foreground">
-                      Você pode desfazer até o dia do vencimento; depois disso o contrato encerra.
+                    {!flaggedPastDue && (
+                      <p className="text-muted-foreground">
+                        Você pode desfazer até o dia do vencimento; depois disso o contrato encerra.
+                      </p>
+                    )}
+                  </div>
+                ) : overdue ? (
+                  <div className="space-y-4 text-sm">
+                    <p>
+                      Este contrato venceu e continua ativo. <strong>Ele não renova sozinho</strong>: é preciso decidir.
                     </p>
+                    <div className="space-y-2">
+                      <p><strong>Para manter:</strong> edite as datas de vigência do contrato.</p>
+                      <p>
+                        <strong>Para encerrar:</strong> o contrato passa para encerrado, sem multa e sem lançar perda financeira.
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="renew-reason">Motivo do encerramento (opcional)</Label>
+                      <Textarea
+                        id="renew-reason"
+                        rows={3}
+                        value={renewReason}
+                        onChange={(e) => setRenewReason(e.target.value)}
+                        placeholder="Ex.: profissional avisou que vai se mudar"
+                      />
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-4 text-sm">
                     <p>
-                      {info?.kind === "atrasado"
-                        ? "Este contrato já venceu e continua ativo. Para mantê-lo, edite as datas do contrato; para encerrar, marque como não renovar."
-                        : renewPreview
-                          ? <>Sem decisão até o vencimento, o contrato renova sozinho por <strong>{renewPreview.termLabel}</strong>, até <strong>{formatDateOnlyBR(renewPreview.newEnd)}</strong>, com o mesmo valor ({value}) e a mesma grade de horários.</>
-                          : <>Sem decisão até o vencimento, o contrato renova sozinho pelo mesmo prazo, com o mesmo valor ({value}) e a mesma grade de horários.</>}
+                      {renewPreview
+                        ? <>Sem decisão até o vencimento, o contrato renova sozinho por <strong>{renewPreview.termLabel}</strong>, até <strong>{formatDateOnlyBR(renewPreview.newEnd)}</strong>, com o mesmo valor ({value}) e a mesma grade de horários.</>
+                        : <>Sem decisão até o vencimento, o contrato renova sozinho pelo mesmo prazo, com o mesmo valor ({value}) e a mesma grade de horários.</>}
                     </p>
-                    {info?.kind !== "atrasado" && (
-                      <div className="rounded-lg border bg-muted/40 p-3">
-                        {pendingAddenda.get(renewTarget.id) ? (
-                          <p>
-                            <strong>Reajuste programado:</strong>{" "}
-                            {Number(pendingAddenda.get(renewTarget.id)!.new_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}{" "}
-                            a partir de {formatDateOnlyBR(pendingAddenda.get(renewTarget.id)!.effective_month)}.
-                          </p>
-                        ) : (
-                          <p className="text-muted-foreground">Sem reajuste programado: a renovação mantém o valor atual.</p>
+                    <div className="rounded-lg border bg-muted/40 p-3">
+                      {pendingAddenda.get(renewTarget.id) ? (
+                        <p>
+                          <strong>Reajuste programado:</strong>{" "}
+                          {Number(pendingAddenda.get(renewTarget.id)!.new_value).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}{" "}
+                          a partir de {formatDateOnlyBR(pendingAddenda.get(renewTarget.id)!.effective_month)}.
+                        </p>
+                      ) : (
+                        <p className="text-muted-foreground">Sem reajuste programado: a renovação mantém o valor atual.</p>
+                      )}
+                      <Button
+                        type="button" size="sm" variant="outline" className="mt-2 max-md:min-h-11"
+                        onClick={() => {
+                          const target = renewTarget;
+                          setRenewTarget(null);
+                          openAddendum(target, renewalStartMonth(target));
+                        }}
+                      >
+                        <TrendingUp className="mr-2 h-4 w-4" />
+                        {pendingAddenda.get(renewTarget.id) ? "Ver aditivo de reajuste" : "Programar reajuste para a renovação"}
+                      </Button>
+                    </div>
+                    <div className="space-y-2 border-t pt-4">
+                      <p>
+                        <strong>Ao não renovar:</strong> o contrato encerra em <strong>{endBR}</strong>
+                        {release && (
+                          <>
+                            {" "}e <strong>{release.count} {release.count === 1 ? "pré-reserva" : "pré-reservas"}</strong>
+                            {release.range ? ` (${release.range})` : ""}{" "}
+                            {release.count === 1 ? "é liberada" : "são liberadas"}
+                          </>
                         )}
-                        <Button
-                          type="button" size="sm" variant="outline" className="mt-2"
-                          onClick={() => {
-                            const target = renewTarget;
-                            setRenewTarget(null);
-                            openAddendum(target, renewalStartMonth(target));
-                          }}
-                        >
-                          <TrendingUp className="mr-2 h-4 w-4" />
-                          {pendingAddenda.get(renewTarget.id) ? "Ver aditivo de reajuste" : "Programar reajuste para a renovação"}
-                        </Button>
-                      </div>
-                    )}
-                    <div className="space-y-2">
+                        .
+                      </p>
                       <Label htmlFor="renew-reason">Motivo da não renovação (opcional)</Label>
                       <Textarea
                         id="renew-reason"
@@ -2248,24 +2514,48 @@ function ContratosPage() {
                         placeholder="Ex.: profissional avisou que vai se mudar"
                       />
                       <p className="text-xs text-muted-foreground">
-                        Marcar como não renovar não gera multa nem perda. Você pode desfazer até o vencimento.
+                        Não gera multa nem perda financeira. Você pode desfazer até o vencimento.
                       </p>
                     </div>
                   </div>
                 )}
 
-                <DialogFooter>
-                  <Button variant="outline" onClick={() => setRenewTarget(null)} disabled={renewSaving}>
-                    {flagged ? "Fechar" : "Manter renovação automática"}
-                  </Button>
+                <DialogFooter className="max-sm:gap-2">
                   {flagged ? (
-                    <Button onClick={undoNonRenewal} disabled={renewSaving}>
-                      {renewSaving ? "Desfazendo..." : "Desfazer e manter renovação"}
-                    </Button>
+                    <>
+                      <Button variant="outline" className="max-md:min-h-11" onClick={() => setRenewTarget(null)} disabled={renewSaving}>
+                        Fechar
+                      </Button>
+                      <Button className="max-md:min-h-11" onClick={undoNonRenewal} disabled={renewSaving}>
+                        {renewSaving ? "Desfazendo..." : "Desfazer e manter renovação"}
+                      </Button>
+                    </>
+                  ) : overdue ? (
+                    <>
+                      <Button variant="outline" className="max-md:min-h-11" onClick={closeOverdueContract} disabled={renewSaving}>
+                        {renewSaving ? "Encerrando..." : "Encerrar contrato"}
+                      </Button>
+                      <Button
+                        className="max-md:min-h-11"
+                        disabled={renewSaving}
+                        onClick={() => {
+                          const target = contracts.find((x) => x.id === renewTarget.id) ?? renewTarget;
+                          setRenewTarget(null);
+                          openEdit(target);
+                        }}
+                      >
+                        <Pencil className="mr-2 h-4 w-4" /> Editar datas
+                      </Button>
+                    </>
                   ) : (
-                    <Button onClick={confirmNonRenewal} disabled={renewSaving}>
-                      {renewSaving ? "Salvando..." : "Não renovar este contrato"}
-                    </Button>
+                    <>
+                      <Button variant="outline" className="max-md:min-h-11" onClick={confirmNonRenewal} disabled={renewSaving}>
+                        {renewSaving ? "Salvando..." : "Não renovar este contrato"}
+                      </Button>
+                      <Button className="max-md:min-h-11" onClick={() => setRenewTarget(null)} disabled={renewSaving}>
+                        Manter renovação automática
+                      </Button>
+                    </>
                   )}
                 </DialogFooter>
               </>

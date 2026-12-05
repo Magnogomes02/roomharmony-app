@@ -1,15 +1,17 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
-  Users, DoorOpen, FileText, Calendar, AlertTriangle, DollarSign, ScrollText,
+  Users, DoorOpen, FileText, Calendar, AlertTriangle, DollarSign, ScrollText, ChevronDown,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { WeekScheduleByRoomCard } from "@/components/WeekScheduleByRoomCard";
-import { startOfMonth, endOfMonth, startOfWeek, addDays } from "date-fns";
+import { startOfMonth, endOfMonth, startOfWeek, addDays, differenceInCalendarDays, startOfDay } from "date-fns";
 import { parseDateOnlyLocal, formatDateOnlyBR, toDateOnlyString } from "@/lib/dateOnly";
 import { computeEffectiveStatus as computePayableEffectiveStatus, generateRecurringForYear } from "@/lib/payablesStatus";
 import { createNotification } from "@/lib/notifications";
@@ -25,8 +27,14 @@ function brl(v: number) {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
+/** Mesmo rótulo e mesma regra do selo de renovação em Contratos. */
+function overdueLabel(daysLeft: number) {
+  return daysLeft === -1 ? "Vencido ontem" : `Vencido há ${Math.abs(daysLeft)} dias`;
+}
+
 function DashboardPage() {
   const { user, role } = useAuth();
+  const [showFinDetails, setShowFinDetails] = useState(false);
 
   const { data: stats, isLoading } = useQuery({
     queryKey: ["dashboard-stats"],
@@ -101,9 +109,8 @@ function DashboardPage() {
       const weekActive = weekRows.filter((b) => b.status === "ativa").length;
       const weekConflict = weekRows.filter((b) => b.status === "conflito").length;
 
-      // Contratos próximos do vencimento (próximos 30 dias)
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      // Contratos próximos do vencimento (próximos 30 dias) e vencidos que ainda estão ativos
+      const today = startOfDay(new Date());
       const profMap = new Map<string, string>(
         ((allProfessionals.data ?? []) as { id: string; full_name: string }[]).map((p) => [p.id, p.full_name]),
       );
@@ -122,7 +129,8 @@ function DashboardPage() {
         .filter((c) => !!c.end_date)
         .map((c) => {
           const end = parseDateOnlyLocal(c.end_date as string);
-          const diff = Math.round((end.getTime() - today.getTime()) / 86400000);
+          // dias de calendário, como em Contratos (o arredondamento por milissegundos errava em 1 dia)
+          const diff = differenceInCalendarDays(end, today);
           const roomIds = Array.from(schedulesByContract.get(c.id) ?? []);
           const roomsSummary = roomIds.map((id) => roomMap.get(id) ?? "Sala").join(", ");
           return {
@@ -150,6 +158,8 @@ function DashboardPage() {
         pag,
         audits: audits.data ?? [],
         expiring,
+        // o supabase devolve o erro em vez de lançar: sem isto, a falha viraria "nenhum contrato vencendo"
+        expiringFailed: !!expiringContracts.error,
       };
     },
   });
@@ -199,105 +209,87 @@ function DashboardPage() {
         ? `Ativas: ${stats.weekActive} · Conflitos: ${stats.weekConflict}`
         : undefined,
     },
-    { label: "Conflitos pendentes", value: stats?.conflicts, icon: AlertTriangle, color: "text-destructive" },
+    { label: "Conflitos pendentes", value: stats?.conflicts, icon: AlertTriangle, color: stats?.conflicts ? "text-destructive" : "text-muted-foreground" },
   ];
 
   const f = stats?.fin;
   const p = stats?.pag;
+  const finState = { ready: !!stats, loading: isLoading, showDetails: showFinDetails };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 lg:space-y-8">
       <div>
         <p className="text-sm text-muted-foreground">Olá, {user?.email}</p>
         <h1 className="font-serif text-3xl">Dashboard</h1>
-        <p className="text-muted-foreground">
+        <div className="text-muted-foreground">
           Visão geral da operação · perfil <Badge variant="secondary">{role ?? "—"}</Badge>
-        </p>
+        </div>
       </div>
 
-      <Card className="border-border/60">
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="flex items-center gap-2 font-serif text-xl">
-            <DollarSign className="h-5 w-5 text-primary" /> Financeiro do mês
-          </CardTitle>
-          <Link to="/financeiro" className="inline-flex min-h-10 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Ver tudo →</Link>
-        </CardHeader>
-        <CardContent>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <FinBlock label="A receber" total={(f?.aReceberContrato ?? 0) + (f?.aReceberAvulso ?? 0)}
-              item1={f?.aReceberContrato ?? 0} item2={f?.aReceberAvulso ?? 0} tone="warning" loading={isLoading} />
-            <FinBlock label="Recebido" total={(f?.recebidoContrato ?? 0) + (f?.recebidoAvulso ?? 0)}
-              item1={f?.recebidoContrato ?? 0} item2={f?.recebidoAvulso ?? 0} tone="success" loading={isLoading} />
-            <FinBlock label="Em atraso" total={(f?.atrasadoContrato ?? 0) + (f?.atrasadoAvulso ?? 0)}
-              item1={f?.atrasadoContrato ?? 0} item2={f?.atrasadoAvulso ?? 0} tone="destructive" loading={isLoading} />
-
-            <FinBlock label="A pagar" total={(p?.aPagarRecorrente ?? 0) + (p?.aPagarAvulso ?? 0)}
-              item1={p?.aPagarRecorrente ?? 0} item2={p?.aPagarAvulso ?? 0} breakdownLabels={["Recorrente", "Avulso"]} tone="warning" loading={isLoading} />
-            <FinBlock label="Pago" total={(p?.pagoRecorrente ?? 0) + (p?.pagoAvulso ?? 0)}
-              item1={p?.pagoRecorrente ?? 0} item2={p?.pagoAvulso ?? 0} breakdownLabels={["Recorrente", "Avulso"]} tone="success" loading={isLoading} />
-            <FinBlock label="Contas em atraso" total={(p?.atrasadoRecorrente ?? 0) + (p?.atrasadoAvulso ?? 0)}
-              item1={p?.atrasadoRecorrente ?? 0} item2={p?.atrasadoAvulso ?? 0} breakdownLabels={["Recorrente", "Avulso"]} tone="destructive" loading={isLoading} />
-          </div>
-        </CardContent>
-      </Card>
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {cards.map((c) => (
-          <Card key={c.label} className="border-border/60">
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">{c.label}</CardTitle>
-              <c.icon className={`h-5 w-5 ${c.color}`} />
+      {(() => {
+        const expiring = stats?.expiring ?? [];
+        const overdue = expiring.filter((c) => c.days_left < 0 && !c.will_not_renew).length;
+        const upcoming = expiring.filter((c) => c.days_left >= 0 && !c.will_not_renew).length;
+        const flagged = expiring.filter((c) => c.will_not_renew).length;
+        const hasItems = expiring.length > 0;
+        const failed = !isLoading && (!stats || stats.expiringFailed);
+        // Sem nada pendente (ou sem dado), o aviso ocupa só uma linha.
+        if (isLoading || failed || !hasItems) {
+          return (
+            <div className="flex items-center justify-between gap-3 border-y border-border py-1 text-xs md:text-sm">
+              <p
+                role={failed ? "alert" : undefined}
+                className={`flex min-w-0 items-center gap-2 ${failed ? "text-foreground" : "text-muted-foreground"}`}
+              >
+                {failed
+                  ? <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+                  : <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                {isLoading
+                  ? "Carregando vencimentos…"
+                  : failed
+                    ? "Não foi possível carregar os vencimentos. Recarregue a página."
+                    : "Nenhum contrato vencido ou vencendo nos próximos 30 dias."}
+              </p>
+              <Link to="/contratos" className="inline-flex min-h-11 shrink-0 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-8">Decidir em Contratos →</Link>
+            </div>
+          );
+        }
+        return (
+          <Card className={overdue > 0 ? "border-destructive/40" : "border-warning/60"}>
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-3 space-y-0 p-4 pb-2 sm:p-6 sm:pb-2">
+              <CardTitle className="flex items-center gap-2 font-serif text-xl">
+                <AlertTriangle className={`h-5 w-5 shrink-0 ${overdue > 0 ? "text-destructive" : "text-warning"}`} />
+                Contratos próximos do vencimento
+              </CardTitle>
+              <Link to="/contratos" className="inline-flex min-h-10 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Decidir em Contratos →</Link>
             </CardHeader>
-            <CardContent>
-              <div className="font-sans font-semibold tabular-nums tracking-tight text-4xl">
-                {isLoading ? <span className="text-muted-foreground/40">—</span> : c.value ?? 0}
-              </div>
-              {"hint" in c && c.hint && !isLoading && (
-                <p className="mt-1 text-xs text-muted-foreground">{c.hint}</p>
-              )}
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      <Card className={stats?.expiring && stats.expiring.length > 0 ? "border-warning/60" : "border-border/60"}>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="flex items-center gap-2 font-serif text-xl">
-            <AlertTriangle className={`h-5 w-5 ${stats?.expiring && stats.expiring.length > 0 ? "text-warning" : "text-muted-foreground"}`} />
-            Contratos próximos do vencimento
-          </CardTitle>
-          <Link to="/contratos" className="inline-flex min-h-10 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Decidir em Contratos →</Link>
-        </CardHeader>
-        <CardContent>
-          {isLoading ? (
-            <p className="text-sm text-muted-foreground">Carregando…</p>
-          ) : !stats?.expiring || stats.expiring.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Nenhum contrato vencendo nos próximos 30 dias.</p>
-          ) : (
-            <>
-              {(() => {
-                const undecided = stats.expiring.filter((c) => !c.will_not_renew).length;
-                const flagged = stats.expiring.length - undecided;
-                return (
-                  <p className="mb-3 text-sm">
-                    {undecided > 0 && (
-                      <>
-                        <span className="font-medium">
-                          {undecided} contrato{undecided === 1 ? "" : "s"} sem decisão.
-                        </span>{" "}
-                        <span className="text-muted-foreground">Sem ação, renovam sozinhos no vencimento.</span>{" "}
-                      </>
-                    )}
-                    {flagged > 0 && (
-                      <span className="text-muted-foreground">
-                        {flagged} marcado{flagged === 1 ? "" : "s"} para não renovar.
-                      </span>
-                    )}
+            <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
+              <div className="mb-3 space-y-0.5 text-sm">
+                {overdue > 0 && (
+                  <p>
+                    <span className="font-medium">
+                      {overdue === 1 ? "1 vencido precisa de decisão." : `${overdue} vencidos precisam de decisão.`}
+                    </span>{" "}
+                    <span className="text-muted-foreground">
+                      {overdue === 1 ? "Ele não renova sozinho." : "Eles não renovam sozinhos."}
+                    </span>
                   </p>
-                );
-              })()}
+                )}
+                {upcoming > 0 && (
+                  <p>
+                    <span className="font-medium">
+                      {upcoming === 1 ? "1 a vencer renova sozinho." : `${upcoming} a vencer renovam sozinhos.`}
+                    </span>
+                  </p>
+                )}
+                {flagged > 0 && (
+                  <p className="text-muted-foreground">
+                    {flagged} marcado{flagged === 1 ? "" : "s"} para não renovar.
+                  </p>
+                )}
+              </div>
               <ul className="divide-y divide-border">
-                {stats.expiring.slice(0, 5).map((c) => (
+                {expiring.slice(0, 5).map((c) => (
                   <li key={c.id} className="flex items-center justify-between py-2 text-sm">
                     <div className="min-w-0">
                       <p className="truncate font-medium">{c.professional_name}</p>
@@ -305,33 +297,104 @@ function DashboardPage() {
                         <p className="truncate text-xs text-muted-foreground">{c.rooms_summary}</p>
                       )}
                     </div>
-                    <div className="ml-3 text-right">
+                    <div className="ml-3 flex shrink-0 flex-col items-end gap-1 text-right">
                       <p className="text-xs">{formatDateOnlyBR(c.end_date)}</p>
-                      <p className={`text-xs font-medium ${c.will_not_renew ? "text-muted-foreground" : "text-warning-ink"}`}>
-                        {c.will_not_renew
-                          ? "Não renova"
-                          : c.days_left < 0
-                            ? `Vencido há ${Math.abs(c.days_left)} dia${c.days_left === -1 ? "" : "s"}`
-                            : c.days_left === 0
-                              ? "Vence hoje"
-                              : `Renova em ${c.days_left} dia${c.days_left === 1 ? "" : "s"}`}
-                      </p>
+                      {c.will_not_renew ? (
+                        <p className="text-xs font-medium text-muted-foreground">Não renova</p>
+                      ) : c.days_left < 0 ? (
+                        <p className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs font-medium text-foreground">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden="true" />
+                          {overdueLabel(c.days_left)}
+                        </p>
+                      ) : (
+                        <p className="text-xs font-medium text-warning-ink">
+                          {c.days_left === 0
+                            ? "Vence hoje"
+                            : c.days_left === 1
+                              ? "Vence amanhã"
+                              : `Renova em ${c.days_left} dias`}
+                        </p>
+                      )}
                     </div>
                   </li>
                 ))}
               </ul>
-              {stats.expiring.length > 5 && (
+              {expiring.length > 5 && (
                 <p className="mt-2 text-xs text-muted-foreground">
-                  E mais {stats.expiring.length - 5} em Contratos.
+                  E mais {expiring.length - 5} em Contratos.
                 </p>
               )}
-            </>
-          )}
+            </CardContent>
+          </Card>
+        );
+      })()}
+
+      <Card className="border-border/60">
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 p-4 pb-2 sm:p-6 sm:pb-3">
+          <CardTitle className="flex items-center gap-2 font-serif text-xl">
+            <DollarSign className="h-5 w-5 text-primary" /> Financeiro do mês
+          </CardTitle>
+          <Link to="/financeiro" className="inline-flex min-h-10 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Ver tudo →</Link>
+        </CardHeader>
+        <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
+          {/* lista no celular, três colunas quando há largura; o detalhamento abre sob demanda na lista */}
+          <div className="@container">
+            <div id="dashboard-financeiro" className="divide-y divide-border">
+              <dl className="grid pb-2 @lg:grid-cols-3 @lg:gap-x-6 @lg:pb-4">
+                <FinItem label="A receber" total={(f?.aReceberContrato ?? 0) + (f?.aReceberAvulso ?? 0)}
+                  item1={f?.aReceberContrato ?? 0} item2={f?.aReceberAvulso ?? 0} tone="warning" {...finState} />
+                <FinItem label="Recebido" total={(f?.recebidoContrato ?? 0) + (f?.recebidoAvulso ?? 0)}
+                  item1={f?.recebidoContrato ?? 0} item2={f?.recebidoAvulso ?? 0} tone="success" {...finState} />
+                <FinItem label="Em atraso" total={(f?.atrasadoContrato ?? 0) + (f?.atrasadoAvulso ?? 0)}
+                  item1={f?.atrasadoContrato ?? 0} item2={f?.atrasadoAvulso ?? 0} tone="destructive" {...finState} />
+              </dl>
+              <dl className="grid pt-2 @lg:grid-cols-3 @lg:gap-x-6 @lg:pt-4">
+                <FinItem label="A pagar" total={(p?.aPagarRecorrente ?? 0) + (p?.aPagarAvulso ?? 0)}
+                  item1={p?.aPagarRecorrente ?? 0} item2={p?.aPagarAvulso ?? 0} breakdownLabels={["Recorrente", "Avulso"]} tone="warning" {...finState} />
+                <FinItem label="Pago" total={(p?.pagoRecorrente ?? 0) + (p?.pagoAvulso ?? 0)}
+                  item1={p?.pagoRecorrente ?? 0} item2={p?.pagoAvulso ?? 0} breakdownLabels={["Recorrente", "Avulso"]} tone="success" {...finState} />
+                <FinItem label="Contas em atraso" total={(p?.atrasadoRecorrente ?? 0) + (p?.atrasadoAvulso ?? 0)}
+                  item1={p?.atrasadoRecorrente ?? 0} item2={p?.atrasadoAvulso ?? 0} breakdownLabels={["Recorrente", "Avulso"]} tone="destructive" {...finState} />
+              </dl>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              className="mt-1 h-11 w-full text-primary-ink @lg:hidden"
+              aria-expanded={showFinDetails}
+              aria-controls="dashboard-financeiro"
+              onClick={() => setShowFinDetails((v) => !v)}
+            >
+              {showFinDetails ? "Ocultar detalhes" : "Ver detalhes"}
+              <ChevronDown className={`h-4 w-4 ${showFinDetails ? "rotate-180" : ""}`} aria-hidden="true" />
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
-      <WeekScheduleByRoomCard />
+      <div className="@container">
+        <Card className="overflow-hidden border-border/60">
+          {/* faixa única: 3 + 2 colunas no celular, 5 quando há largura; as divisórias vêm do gap sobre o fundo */}
+          <dl className="grid grid-cols-6 gap-px bg-border @2xl:grid-cols-5">
+            {cards.map((c, i) => (
+              <div key={c.label} className={`bg-card p-3 @2xl:col-span-1 @2xl:p-4 ${i < 3 ? "col-span-2" : "col-span-3"}`}>
+                <dt className={`text-xs font-medium text-muted-foreground @2xl:min-h-0 ${i < 3 ? "min-h-8" : ""}`}>{c.label}</dt>
+                <dd className="mt-1">
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="font-sans text-2xl font-semibold tabular-nums tracking-tight">
+                      {c.value ?? <span className="text-muted-foreground">—</span>}
+                    </span>
+                    <c.icon className={`h-4 w-4 shrink-0 ${c.color}`} aria-hidden="true" />
+                  </span>
+                  {c.hint && <span className="block text-xs text-muted-foreground">{c.hint}</span>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </Card>
+      </div>
 
+      <WeekScheduleByRoomCard />
 
       <Card>
         <CardHeader>
@@ -364,23 +427,32 @@ function DashboardPage() {
   );
 }
 
-function FinBlock({ label, total, item1, item2, breakdownLabels = ["Contratos", "Avulsos"], tone, loading }: {
+function FinItem({ label, total, item1, item2, breakdownLabels = ["Contratos", "Avulsos"], tone, ready, loading, showDetails }: {
   label: string; total: number; item1: number; item2: number;
   breakdownLabels?: [string, string];
-  tone: "warning" | "success" | "destructive"; loading: boolean;
+  tone: "warning" | "success" | "destructive"; ready: boolean; loading: boolean; showDetails: boolean;
 }) {
-  const toneClass = tone === "warning" ? "text-warning-ink" : tone === "success" ? "text-success-ink" : "text-destructive";
+  // zerado ou ainda sem dado fica neutro: cor só quando há valor para olhar
+  const toneClass = !ready || Math.abs(total) < 0.005
+    ? "text-muted-foreground"
+    : tone === "warning" ? "text-warning-ink" : tone === "success" ? "text-success-ink" : "text-destructive";
   const [label1, label2] = breakdownLabels;
+  const show = (v: number) => (ready ? brl(v) : "—");
   return (
-    <div className="rounded-lg border bg-card/50 p-4">
-      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
-      <p className={`mt-1 font-sans font-semibold tabular-nums tracking-tight text-2xl ${toneClass}`}>
-        {loading ? "—" : brl(total)}
-      </p>
-      <div className="mt-2 space-y-0.5 text-xs text-muted-foreground">
-        <div className="flex justify-between"><span>{label1}</span><span>{brl(item1)}</span></div>
-        <div className="flex justify-between"><span>{label2}</span><span>{brl(item2)}</span></div>
-      </div>
+    <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 py-1.5 @lg:block @lg:py-0">
+      <dt className="text-sm text-muted-foreground @lg:text-xs @lg:font-medium @lg:uppercase @lg:tracking-wide">{label}</dt>
+      <dd className={`font-sans text-lg font-semibold tabular-nums tracking-tight @lg:mt-1 @lg:text-xl @2xl:text-2xl ${toneClass}`}>
+        {loading ? (
+          <>
+            <Skeleton className="inline-block h-5 w-24 align-middle" />
+            <span className="sr-only">Carregando</span>
+          </>
+        ) : show(total)}
+      </dd>
+      <dd className={`w-full space-y-0.5 text-xs tabular-nums text-muted-foreground @lg:mt-2 @lg:block @lg:pl-0 ${showDetails ? "block pl-3 pt-1" : "hidden"}`}>
+        <div className="flex justify-between gap-2"><span>{label1}</span><span>{show(item1)}</span></div>
+        <div className="flex justify-between gap-2"><span>{label2}</span><span>{show(item2)}</span></div>
+      </dd>
     </div>
   );
 }
