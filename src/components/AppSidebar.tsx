@@ -8,7 +8,6 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Settings,
-  ScrollText,
   DollarSign,
   LogOut,
   Sparkles,
@@ -39,7 +38,6 @@ const navItems = [
   { title: "Realocação", url: "/realocacao", icon: ArrowRightLeft, roles: ["gestor"] },
   { title: "Financeiro", url: "/financeiro", icon: DollarSign, roles: ["gestor", "visualizador"] },
   { title: "Preferências", url: "/preferencias", icon: Settings, roles: ["gestor"] },
-  { title: "Auditoria", url: "/auditoria", icon: ScrollText, roles: ["gestor"] },
 ];
 
 export function AppSidebar() {

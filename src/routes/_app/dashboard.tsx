@@ -261,7 +261,7 @@ function DashboardPage() {
                 <AlertTriangle className={`h-5 w-5 shrink-0 ${overdue > 0 ? "text-destructive" : "text-warning"}`} />
                 Contratos próximos do vencimento
               </CardTitle>
-              <Link to="/contratos" className="inline-flex min-h-10 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Decidir em Contratos →</Link>
+              <Link to="/contratos" className="inline-flex min-h-11 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Decidir em Contratos →</Link>
             </CardHeader>
             <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
               <div className="mb-3 space-y-0.5 text-sm">
@@ -334,7 +334,7 @@ function DashboardPage() {
           <CardTitle className="flex items-center gap-2 font-serif text-xl">
             <DollarSign className="h-5 w-5 text-primary" /> Financeiro do mês
           </CardTitle>
-          <Link to="/financeiro" className="inline-flex min-h-10 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Ver tudo →</Link>
+          <Link to="/financeiro" className="inline-flex min-h-11 items-center text-xs font-medium text-primary-ink underline-offset-4 hover:underline md:min-h-0">Ver tudo →</Link>
         </CardHeader>
         <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
           {/* lista no celular, três colunas quando há largura; o detalhamento abre sob demanda na lista */}

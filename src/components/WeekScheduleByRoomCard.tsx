@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CalendarDays, AlertTriangle } from "lucide-react";
+import { CalendarDays, AlertTriangle, Clock } from "lucide-react";
 import { addDays, format, startOfWeek } from "date-fns";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { entityColor, sortRooms, colorBlockStyle } from "@/lib/entityColors";
+import { entityColor, sortRooms, colorBlockStyle, preBookingStyle } from "@/lib/entityColors";
 import { loadShiftDefaults, DEFAULT_SHIFTS, SHIFT_LABELS, type ShiftKey, type ShiftDefaults } from "@/lib/shifts";
 import { WeekNavigator } from "@/components/period/WeekNavigator";
 
@@ -207,8 +207,8 @@ export function WeekScheduleByRoomCard() {
                 to="/calendario"
                 className={`flex min-h-11 flex-col justify-center overflow-hidden rounded border-l-2 px-1.5 py-1 text-[11px] leading-tight transition hover:opacity-90 md:min-h-0 ${
                   isConflict ? "ring-1 ring-destructive/60" : ""
-                } ${isPre ? "border-dashed border-muted-foreground/60 bg-muted/60" : ""}`}
-                style={isPre ? undefined : colorBlockStyle(profColor)}
+                }`}
+                style={isPre ? preBookingStyle(profColor, 2) : colorBlockStyle(profColor)}
                 title={isPre ? "Pré-reserva: contrato em período de renovação" : crosses ? "Atravessa turnos" : undefined}
               >
                 <div className="truncate font-medium">
@@ -216,7 +216,12 @@ export function WeekScheduleByRoomCard() {
                   {crosses && <span className="ml-1 opacity-70">↕</span>}
                 </div>
                 <div className="truncate opacity-80">{prof?.full_name ?? "—"}</div>
-                {isPre && <div className="mt-0.5 text-[11px] font-medium text-muted-foreground">Pré-reserva</div>}
+                {isPre && (
+                  <div className="mt-0.5 flex items-center gap-0.5 text-[11px] font-medium text-foreground">
+                    <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    Pré-reserva
+                  </div>
+                )}
                 {isConflict && (
                   <div className="mt-0.5 flex items-center gap-0.5 text-[11px] font-medium text-destructive">
                     <AlertTriangle className="h-2.5 w-2.5 shrink-0" />

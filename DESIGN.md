@@ -191,7 +191,7 @@ A estrutura é a de um app shell. À esquerda fica uma sidebar recolhível: 16re
 - **Breakpoint principal:** 768px (`md`). Abaixo disso a sidebar vira gaveta (`useIsMobile`). Os demais breakpoints seguem o padrão do Tailwind (`sm` 640, `lg` 1024, `xl` 1280).
 - **Ritmo:** a escala é de 4px. As medidas recorrentes são 8px (`gap-2`, dentro de componentes), 16px (`space-y-4`, entre blocos de um card) e 24px (o padding de card e o espaço entre cards).
 - **Largura:** as páginas de operação ocupam toda a largura disponível. Só formulários e diálogos limitam a largura (`max-w-md`, `max-w-3xl`).
-- **Densidade:** é média. Tabelas e grades de agenda podem ser densas (a grade semanal usa texto de 10px), mas os controles de ação mantêm 36px de altura no mínimo.
+- **Densidade:** é média. Tabelas e grades de agenda podem ser densas (a grade semanal usa texto de 11px), mas os controles de ação mantêm 36px de altura no mínimo.
 
 **A Regra do Bolso.** Toda ação que o gestor faz no celular (resolver conflito, dar baixa, consultar a agenda) precisa caber em uma coluna de 360px sem rolagem horizontal da página. Tabelas largas rolam dentro do próprio contêiner.
 
@@ -259,7 +259,7 @@ Os componentes são táteis e confiantes: respondem a cada toque, têm contraste
 - **Filtragem por papel:** cada item aparece só para os papéis permitidos. Não existe item desabilitado à vista.
 
 ### Grade semanal por sala (Signature Component)
-É o retrato da ocupação. Cada sala é um bloco com borda esquerda de 4px na cor da sala, um ponto colorido de 12px, o nome e a contagem de reservas. Dentro, cada reserva aparece em um mini-bloco de 10px de texto, com borda esquerda de 2px na cor do profissional, fundo translúcido, nome da sala ou turno e nome do profissional. Uma reserva em conflito ganha o ícone de alerta e o rótulo em Vermelho Alerta.
+É o retrato da ocupação. Cada sala é um bloco com borda esquerda de 4px na cor da sala, um ponto colorido de 12px, o nome e a contagem de reservas. Dentro, cada reserva aparece em um mini-bloco de 11px de texto, com borda esquerda de 2px na cor do profissional, fundo translúcido, nome da sala ou turno e nome do profissional. Uma reserva em conflito ganha o ícone de alerta e o rótulo em Vermelho Alerta. Uma pré-reserva (horário segurado para a renovação) mantém a borda esquerda sólida na cor da entidade, ganha contorno tracejado, fundo hachurado leve, ícone de relógio e o rótulo "Pré-reserva": o tracejado indica o estado e a cor continua identificando.
 
 ## Do's and Don'ts
 

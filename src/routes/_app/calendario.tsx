@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { ChevronLeft, ChevronRight, Plus, RefreshCw, Move, CalendarIcon, Ban, Wrench } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, RefreshCw, Move, CalendarIcon, Ban, Wrench, Clock } from "lucide-react";
 import { format, addDays, startOfDay, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { supabase } from "@/integrations/supabase/client";
@@ -29,7 +29,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { BOOKING_SOURCE_LABELS, BOOKING_STATUS_LABELS, capitalizeFirst, labelOf } from "@/lib/labels";
-import { entityColor, sortRooms } from "@/lib/entityColors";
+import { entityColor, sortRooms, preBookingStyle } from "@/lib/entityColors";
 import { formatDateOnlyBR, toDateOnlyString } from "@/lib/dateOnly";
 import { findOverlappingBookings, registerBookingConflicts } from "@/lib/scheduleConflicts";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -82,7 +82,6 @@ const STATUS_COLORS: Record<string, string> = {
   cancelada: "bg-destructive/10 border-destructive/40 text-muted-foreground line-through",
   realocada: "bg-muted border-border text-muted-foreground",
   conflito: "bg-warning/20 border-warning text-foreground",
-  pre_reserva: "border-dashed border-muted-foreground/60 bg-muted/60 text-foreground",
 };
 
 function toTimeStr(d: Date) {
@@ -602,6 +601,9 @@ function CalendarioPage() {
                   {labelOf(BOOKING_STATUS_LABELS, s)}
                 </label>
               ))}
+              <p className="text-[11px] leading-snug text-muted-foreground">
+                Pré-reserva (contorno tracejado): sala segurada para a renovação do contrato.
+              </p>
             </div>
 
             <div className="space-y-2" role="group" aria-labelledby="filtro-salas">
@@ -698,11 +700,17 @@ function CalendarioPage() {
                             // cadastrada da entidade ou a paleta terrosa de reserva (entityColor)
                             const isPre = b.status === "pre_reserva";
                             const preEnd = isPre && b.contract_id ? contractEnds.get(b.contract_id) : undefined;
-                            const colorClass = colorMode === "status" || isPre
+                            const colorClass = colorMode === "status" && !isPre
                               ? STATUS_COLORS[b.status] ?? STATUS_COLORS.ativa
                               : "text-foreground";
                             let inlineStyle: React.CSSProperties = { top, height, left: 2, right: 2 };
-                            if (colorMode !== "status" && !isPre) {
+                            if (isPre) {
+                              // identidade (cor da sala ou do profissional) + tracejado de estado
+                              const c = colorMode === "profissional"
+                                ? entityColor(prof?.color_hex, b.professional_id)
+                                : entityColor(roomMap.get(b.room_id)?.color_hex, b.room_id);
+                              inlineStyle = { ...inlineStyle, ...preBookingStyle(c) };
+                            } else if (colorMode !== "status") {
                               const c = colorMode === "sala"
                                 ? entityColor(roomMap.get(b.room_id)?.color_hex, b.room_id)
                                 : entityColor(prof?.color_hex, b.professional_id);
@@ -733,8 +741,14 @@ function CalendarioPage() {
                                   {toTimeStr(parseISO(b.start_at))} – {toTimeStr(parseISO(b.end_at))}
                                 </div>
                                 {isPre && (
-                                  <div className="truncate text-[10px] font-medium text-muted-foreground">
-                                    Pré-reserva{preEnd ? ` · vence ${formatDateOnlyBR(preEnd).slice(0, 5)}` : ""}
+                                  <div className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-foreground">
+                                    <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span className="truncate">Pré-reserva</span>
+                                  </div>
+                                )}
+                                {isPre && preEnd && (
+                                  <div className="truncate text-[11px] text-muted-foreground">
+                                    vence {formatDateOnlyBR(preEnd).slice(0, 5)}
                                   </div>
                                 )}
                                 {!b.is_maintenance && b.source !== "recorrencia" && (
@@ -848,7 +862,9 @@ function CalendarioPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge variant="outline">{labelOf(BOOKING_STATUS_LABELS, detailBooking.status)}</Badge>
-                  <Badge variant="outline">{labelOf(BOOKING_SOURCE_LABELS, detailBooking.source)}</Badge>
+                  {detailBooking.status !== "pre_reserva" && (
+                    <Badge variant="outline">{labelOf(BOOKING_SOURCE_LABELS, detailBooking.source)}</Badge>
+                  )}
                 </div>
                 {detailBooking.status === "pre_reserva" && (
                   <p className="rounded-md border border-dashed bg-muted/50 p-3 text-muted-foreground">
@@ -862,7 +878,7 @@ function CalendarioPage() {
               </div>
               <DialogFooter className="flex-wrap gap-2">
                 {canEdit && detailBooking.status === "pre_reserva" && (
-                  <Button variant="destructive" onClick={() => releasePrebooking(detailBooking)}>
+                  <Button variant="outline" className="text-destructive hover:text-destructive" onClick={() => releasePrebooking(detailBooking)}>
                     <Ban className="mr-2 h-4 w-4" /> Liberar esta data
                   </Button>
                 )}

@@ -35,6 +35,24 @@ export function colorBlockStyle(hex: string): CSSProperties {
   };
 }
 
+// Pré-reserva: a borda esquerda continua sólida na cor da entidade (identifica a sala ou o
+// profissional); o contorno tracejado e o fundo hachurado leve indicam o estado.
+export function preBookingStyle(hex: string, leftWidth = 4): CSSProperties {
+  return {
+    borderTopStyle: "dashed",
+    borderRightStyle: "dashed",
+    borderBottomStyle: "dashed",
+    borderLeftStyle: "solid",
+    borderTopWidth: 1,
+    borderRightWidth: 1,
+    borderBottomWidth: 1,
+    borderLeftWidth: leftWidth,
+    borderColor: hex,
+    backgroundColor: "var(--card)",
+    backgroundImage: `repeating-linear-gradient(135deg, ${hex}26 0 5px, transparent 5px 11px)`,
+  };
+}
+
 // Ordena salas por sort_order asc (nulls last) e depois por nome natural.
 export function sortRooms<T extends { name: string; sort_order: number | null }>(rooms: T[]): T[] {
   return [...rooms].sort((a, b) => {

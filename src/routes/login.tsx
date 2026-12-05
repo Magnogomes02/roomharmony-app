@@ -63,8 +63,7 @@ function LoginPage() {
             <span className="text-primary">gestão precisa.</span>
           </h1>
           <p className="max-w-md text-sidebar-foreground/70">
-            Plataforma completa para clínicas que alugam salas a profissionais de saúde.
-            Contratos, agenda, conflitos e auditoria em um só lugar.
+            Entre para ver quem está em cada sala, o que vence em breve e o que falta receber.
           </p>
         </div>
         <p className="text-xs text-sidebar-foreground/65">

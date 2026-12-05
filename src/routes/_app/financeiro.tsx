@@ -296,11 +296,7 @@ function FinanceiroPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    try {
-      await supabase.rpc("mark_overdue_receivables");
-    } catch (e) {
-      console.warn("[financeiro] mark_overdue_receivables falhou", e);
-    }
+    // O status "atrasado" é gravado pelo job diário no banco; na tela ele é calculado na leitura.
     try {
       await applyPendingCredits("receivable");
     } catch (e) {
