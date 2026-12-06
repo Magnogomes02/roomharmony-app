@@ -23,7 +23,7 @@ import { SignatureRequestDialog, type SignatureTarget } from "@/components/Signa
 import {
   buildAddendumSnapshot, generateAddendumPdf, type AddendumPdfData, type ContractPdfData,
 } from "@/lib/contractPdf";
-import { downloadSignedDocument, requestCompanySignature, saveBlob } from "@/lib/companyDocument";
+import { downloadFromUrl, downloadSignedDocument, requestCompanySignature, saveBlob } from "@/lib/companyDocument";
 import {
   commitGenerationPlan, planContractBookings, syncContractPrebookings, WEEKDAY_LABELS,
   type GenerationPlan, type ScheduleRow,
@@ -649,7 +649,7 @@ export function ContractAddendumDialog({
             .from("contract-attachments")
             .createSignedUrl(att.data.file_path, 60, { download: att.data.file_name });
           if (!signed.error && signed.data) {
-            window.open(signed.data.signedUrl, "_blank");
+            downloadFromUrl(signed.data.signedUrl, att.data.file_name);
             return;
           }
         }

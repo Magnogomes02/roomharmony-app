@@ -214,6 +214,18 @@ interface DrawCtx {
 
 function lineHeightFor(size: number) { return size * 1.35; }
 
+// `doc.text` desenha sem ajuste de kerning, mas `getTextWidth` e `splitTextToSize`
+// medem com ele: a palavra medida ficava mais curta que a desenhada e engolia o
+// espaço seguinte. Todas as medidas do corpo do documento passam por aqui.
+function drawnWidth(doc: jsPDF, text: string): number {
+  return (doc.getStringUnitWidth(text, { doKerning: false }) * doc.getFontSize()) / doc.internal.scaleFactor;
+}
+
+function wrapDrawn(doc: jsPDF, text: string, maxWidth: number): string[] {
+  const font = doc.getFont() as unknown as { metadata: { Unicode: { widths: unknown } } };
+  return doc.splitTextToSize(text, maxWidth, { widths: font.metadata.Unicode.widths, kerning: {} }) as string[];
+}
+
 /** Build word-tokens (word + space width using current font); switch font per run. */
 function drawRuns(ctx: DrawCtx, runs: InlineRun[], fontSize: number, align: Align): number {
   const { doc } = ctx;
@@ -224,7 +236,7 @@ function drawRuns(ctx: DrawCtx, runs: InlineRun[], fontSize: number, align: Alig
   let lineW = 0;
   const spaceWidth = (run: InlineRun) => {
     setFontFor(doc, run, fontSize);
-    return doc.getTextWidth(" ");
+    return drawnWidth(doc, " ");
   };
 
   const flushLine = (justify: boolean) => {
@@ -260,7 +272,7 @@ function drawRuns(ctx: DrawCtx, runs: InlineRun[], fontSize: number, align: Alig
           continue;
         }
         setFontFor(doc, run, fontSize);
-        const w = doc.getTextWidth(t);
+        const w = drawnWidth(doc, t);
         if (lineW + w > CONTENT_W && currentLine.length > 0) {
           flushLine(align === "justify");
         }
@@ -319,7 +331,7 @@ function drawSignatureParty(
     const lines: string[] = seal.flatMap((l, i) => {
       doc.setFont("helvetica", i === 0 ? "bold" : "normal");
       doc.setFontSize(8);
-      return doc.splitTextToSize(l, w - 10) as string[];
+      return wrapDrawn(doc, l, w - 10);
     });
     let ty = y + Math.max(8, (reservedH - lines.length * 9.5) / 2 + 7);
     lines.forEach((l, i) => {
@@ -484,7 +496,7 @@ function renderBlocks(
         // simpler: just draw runs with regular function but offset x via temporary CONTENT_W shrink not feasible.
         // Use simple wrap on plain text fallback:
         const plain = applyData(itemRuns).map((r) => r.text).join("");
-        const wrapped = doc.splitTextToSize(plain, CONTENT_W - 18);
+        const wrapped = wrapDrawn(doc, plain, CONTENT_W - 18);
         for (const ln of wrapped) {
           ctx.ensureSpace(lh);
           doc.text(ln, x0, state.y);
@@ -561,7 +573,7 @@ async function drawHeader(doc: jsPDF, branding: ClinicBranding, title: string): 
 
   if (title) {
     doc.setFont("helvetica", "bold"); doc.setFontSize(16);
-    const lines = doc.splitTextToSize(title, CONTENT_W);
+    const lines = wrapDrawn(doc, title, CONTENT_W);
     for (const ln of lines) {
       doc.text(ln, PAGE.w / 2, y, { align: "center" });
       y += 20;
@@ -641,7 +653,7 @@ function renderBlocksAt(ctx: DrawCtx, blocks: Block[], data: ContractTemplateRen
         doc.setFont("helvetica", "normal"); doc.setFontSize(11);
         doc.text(bullet, MARGIN, ctx.y);
         const plain = applyData(itemRuns).map((r) => r.text).join("");
-        const wrapped = doc.splitTextToSize(plain, CONTENT_W - 18);
+        const wrapped = wrapDrawn(doc, plain, CONTENT_W - 18);
         for (const ln of wrapped) {
           ctx.ensureSpace(lh);
           doc.text(ln, MARGIN + 18, ctx.y);

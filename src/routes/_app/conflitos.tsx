@@ -265,10 +265,14 @@ function ConflitosPage() {
   }
 
   async function cancelOccurrence(conflict: EnrichedConflict, b: Booking) {
+    const isPre = b.status === "pre_reserva";
+    const when = format(parseISO(b.start_at), "dd/MM 'às' HH:mm");
     const ok = await ask({
-      title: "Cancelar esta ocorrência?",
-      description: `Reserva de ${format(parseISO(b.start_at), "dd/MM 'às' HH:mm")}. Só esta data é cancelada; a recorrência do contrato continua.`,
-      confirmLabel: "Cancelar ocorrência",
+      title: isPre ? "Liberar esta data da pré-reserva?" : "Cancelar esta ocorrência?",
+      description: isPre
+        ? `Só ${when} deixa de ser pré-reservada; as demais datas continuam. Se o contrato renovar, esta data não entrará na agenda automática.`
+        : `Reserva de ${when}. Só esta data é cancelada; a recorrência do contrato continua.`,
+      confirmLabel: isPre ? "Liberar data" : "Cancelar ocorrência",
       cancelLabel: "Voltar",
       destructive: true,
     });
@@ -276,19 +280,29 @@ function ConflitosPage() {
     const { error } = await supabase.from("bookings").update({ status: "cancelada" }).eq("id", b.id);
     if (error) { toast.error("Erro", { description: error.message }); return; }
 
-    // o outro lado volta a ser ativa (se estava conflito)
     const other = conflict.a?.id === b.id ? conflict.b : conflict.a;
-    if (other && other.status === "conflito") {
-      await supabase.from("bookings").update({ status: "ativa" }).eq("id", other.id);
+    try {
+      const { error: resErr } = await supabase.from("booking_conflicts").update({
+        status: "resolvido",
+        resolved_at: new Date().toISOString(),
+        resolution_notes: `Ocorrência ${b.id.slice(0, 8)} cancelada.`,
+      }).eq("id", conflict.id);
+      if (resErr) throw resErr;
+      // o outro lado só volta a "ativa" se não tiver mais nenhum conflito pendente
+      if (other && other.status === "conflito" && (await countPendingConflicts(other.id)) === 0) {
+        const { error: actErr } = await supabase.from("bookings").update({ status: "ativa" }).eq("id", other.id);
+        if (actErr) throw actErr;
+      }
+    } catch (e) {
+      toast.error("Ocorrência cancelada, mas não foi possível atualizar o conflito", {
+        description: e instanceof Error ? e.message : String((e as { message?: unknown }).message ?? e),
+      });
+      load();
+      return;
     }
-    await supabase.from("booking_conflicts").update({
-      status: "resolvido",
-      resolved_at: new Date().toISOString(),
-      resolution_notes: `Ocorrência ${b.id.slice(0, 8)} cancelada.`,
-    }).eq("id", conflict.id);
 
     await audit("conflict.cancel_occurrence", conflict.id, { booking_id: b.id });
-    toast.success("Ocorrência cancelada");
+    toast.success(isPre ? "Data liberada" : "Ocorrência cancelada");
     load();
   }
 
@@ -332,16 +346,25 @@ function ConflitosPage() {
           {format(s, "dd/MM/yyyy")} • {toTimeStr(s)} – {toTimeStr(e)}
         </div>
         <div><Badge variant={b.status === "conflito" ? "destructive" : "secondary"} >{labelOf(BOOKING_STATUS_LABELS, b.status)}</Badge></div>
+        {canEdit && conflict.status === "pendente" && b.status === "pre_reserva" && (
+          <p className="text-xs text-muted-foreground">
+            Uma pré-reserva não muda de sala nem de horário: libere a data ou ajuste a outra reserva.
+          </p>
+        )}
         {canEdit && conflict.status === "pendente" && (
           <div className="flex flex-wrap gap-2 pt-1">
-            <Button size="sm" variant="outline" onClick={() => openAdjust(conflict, b, "reagendar")}>
-              <Clock className="mr-1 h-3.5 w-3.5" /> Reagendar
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => openAdjust(conflict, b, "trocar_sala")}>
-              <ArrowRightLeft className="mr-1 h-3.5 w-3.5" /> Trocar sala
-            </Button>
+            {b.status !== "pre_reserva" && (
+              <>
+                <Button size="sm" variant="outline" onClick={() => openAdjust(conflict, b, "reagendar")}>
+                  <Clock className="mr-1 h-3.5 w-3.5" /> Reagendar
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => openAdjust(conflict, b, "trocar_sala")}>
+                  <ArrowRightLeft className="mr-1 h-3.5 w-3.5" /> Trocar sala
+                </Button>
+              </>
+            )}
             <Button size="sm" variant="destructive" onClick={() => cancelOccurrence(conflict, b)}>
-              <Ban className="mr-1 h-3.5 w-3.5" /> Cancelar
+              <Ban className="mr-1 h-3.5 w-3.5" /> {b.status === "pre_reserva" ? "Liberar data" : "Cancelar"}
             </Button>
           </div>
         )}

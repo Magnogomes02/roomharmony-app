@@ -9,7 +9,8 @@ export type CompanySignature =
   /** Havia certificado, mas a assinatura não saiu: quem chamou decide se segue sem ela. */
   | { kind: "failed"; message: string };
 
-function clickLink(href: string, fileName: string) {
+/** Baixa um endereço por um link: ao contrário de `window.open`, não é barrado depois de uma espera. */
+export function downloadFromUrl(href: string, fileName: string) {
   const a = document.createElement("a");
   a.href = href;
   a.download = fileName;
@@ -20,7 +21,7 @@ function clickLink(href: string, fileName: string) {
 
 export function saveBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
-  clickLink(url, fileName);
+  downloadFromUrl(url, fileName);
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
@@ -35,7 +36,7 @@ export async function downloadSignedDocument(
   const res = await findSignedDocument({ data: { contractId, addendumId } });
   if (!res.ok) throw new Error(res.message);
   if (!res.document) return null;
-  clickLink(res.document.url, res.document.fileName);
+  downloadFromUrl(res.document.url, res.document.fileName);
   return { signedAt: res.document.signedAt };
 }
 

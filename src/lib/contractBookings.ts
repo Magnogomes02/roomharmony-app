@@ -50,6 +50,27 @@ function fromTimeStr(date: Date, t: string) {
 }
 
 /**
+ * Identifica uma reserva por sala e instante de início. Compara o instante, não o
+ * texto: o banco devolve "…T11:00:00+00:00" e o app gera "…T11:00:00.000Z".
+ */
+export function slotKey(roomId: string, start: string | Date): string {
+  return `${roomId}|${new Date(start).getTime()}`;
+}
+
+/** Lê a consulta até o fim: a API devolve no máximo 1000 linhas por pedido. */
+async function readAll<T>(
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const all: T[] = [];
+  for (;;) {
+    const { data, error } = await page(all.length, all.length + 999);
+    if (error) throw error;
+    if (!data || data.length === 0) return all;
+    all.push(...data);
+  }
+}
+
+/**
  * Computes which bookings would be created for a contract over its full window,
  * separating clean inserts from conflicting ones.
  */
@@ -75,35 +96,37 @@ export async function planContractBookings(input: ContractGenInput): Promise<Gen
   if (occurrences.length === 0) return { toCreate: [], conflicts: [], alreadyExisting: 0 };
 
   // already existing for this contract
-  const { data: existing } = await supabase
+  const existing = await readAll((a, b) => supabase
     .from("bookings")
     .select("room_id,start_at")
-    .eq("contract_id", input.contract_id);
-  const existSet = new Set(
-    (existing ?? []).map((b) => `${b.room_id}|${b.start_at}`),
-  );
+    .eq("contract_id", input.contract_id)
+    .order("id")
+    .range(a, b));
+  const existSet = new Set(existing.map((b) => slotKey(b.room_id, b.start_at)));
 
   // load potential conflicts in the window for all involved rooms
   const roomIds = Array.from(new Set(occurrences.map((o) => o.schedule.room_id)));
-  const winStart = occurrences[0].start.toISOString();
-  const winEnd = occurrences[occurrences.length - 1].end.toISOString();
-  const { data: candidate } = await supabase
+  // a grade pode não estar em ordem de horário: a janela usa o menor início e o maior fim
+  const winStart = new Date(Math.min(...occurrences.map((o) => o.start.getTime()))).toISOString();
+  const winEnd = new Date(Math.max(...occurrences.map((o) => o.end.getTime()))).toISOString();
+  const candidate = await readAll((a, b) => supabase
     .from("bookings")
     .select("id,room_id,start_at,end_at,status,contract_id")
     .in("room_id", roomIds)
     // pré-reservas de outros contratos também seguram a sala
     .in("status", ["ativa", "conflito", "pre_reserva"])
     .lt("start_at", winEnd)
-    .gt("end_at", winStart);
-  const others = (candidate ?? []).filter((b) => b.contract_id !== input.contract_id);
+    .gt("end_at", winStart)
+    .order("id")
+    .range(a, b));
+  const others = candidate.filter((b) => b.contract_id !== input.contract_id);
 
   const toCreate: GenerationPlan["toCreate"] = [];
   const conflicts: ConflictPreview[] = [];
   let alreadyExisting = 0;
 
   for (const occ of occurrences) {
-    const key = `${occ.schedule.room_id}|${occ.start.toISOString()}`;
-    if (existSet.has(key)) { alreadyExisting++; continue; }
+    if (existSet.has(slotKey(occ.schedule.room_id, occ.start))) { alreadyExisting++; continue; }
     const overlap = others.filter(
       (b) =>
         b.room_id === occ.schedule.room_id &&
@@ -142,9 +165,7 @@ export async function commitGenerationPlan(plan: GenerationPlan): Promise<{
 }> {
   if (plan.toCreate.length === 0) return { created: 0, conflictsRegistered: 0 };
 
-  const conflictStartSet = new Set(
-    plan.conflicts.map((c) => `${c.schedule.room_id}|${c.start.toISOString()}`),
-  );
+  const conflictStartSet = new Set(plan.conflicts.map((c) => slotKey(c.schedule.room_id, c.start)));
 
   const rows = plan.toCreate.map((b) => ({
     professional_id: b.professional_id,
@@ -153,7 +174,7 @@ export async function commitGenerationPlan(plan: GenerationPlan): Promise<{
     start_at: b.start_at,
     end_at: b.end_at,
     source: "recorrencia" as const,
-    status: conflictStartSet.has(`${b.room_id}|${b.start_at}`) ? "conflito" : "ativa",
+    status: conflictStartSet.has(slotKey(b.room_id, b.start_at)) ? "conflito" : "ativa",
   }));
 
   // insert in chunks to avoid payload limits
@@ -172,9 +193,8 @@ export async function commitGenerationPlan(plan: GenerationPlan): Promise<{
   // register conflict pairs
   let conflictsRegistered = 0;
   for (const c of plan.conflicts) {
-    const created = insertedIds.find(
-      (x) => x.room_id === c.schedule.room_id && x.start_at === c.start.toISOString(),
-    );
+    const key = slotKey(c.schedule.room_id, c.start);
+    const created = insertedIds.find((x) => slotKey(x.room_id, x.start_at) === key);
     if (!created) continue;
     for (const otherId of c.conflictingBookingIds) {
       const { error } = await supabase.from("booking_conflicts").insert({

@@ -137,6 +137,12 @@ function PreferenciasPage() {
     if (error) toast.error("Erro ao salvar", { description: error.message });
     else toast.success("Preferências salvas");
     setBranding(next);
+    return !error;
+  }
+
+  /** Apaga um arquivo substituído. Só depois de a troca estar salva, para uma falha não deixar o cadastro sem imagem. */
+  async function removeAsset(path: string | undefined) {
+    if (path) await supabase.storage.from("clinic-assets").remove([path]);
   }
 
   async function onUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -147,9 +153,7 @@ function PreferenciasPage() {
       return;
     }
     setUploading(true);
-    if (branding.logo_path) {
-      await supabase.storage.from("clinic-assets").remove([branding.logo_path]);
-    }
+    const previous = branding.logo_path;
     const ext = file.name.split(".").pop() ?? "png";
     const path = `logo-${Date.now()}.${ext}`;
     const up = await supabase.storage.from("clinic-assets").upload(path, file, {
@@ -163,7 +167,7 @@ function PreferenciasPage() {
       return;
     }
     const { data: pub } = supabase.storage.from("clinic-assets").getPublicUrl(path);
-    await save({ ...branding, logo_path: path, logo_url: pub.publicUrl });
+    if (await save({ ...branding, logo_path: path, logo_url: pub.publicUrl })) await removeAsset(previous);
     setUploading(false);
     e.target.value = "";
   }
@@ -182,9 +186,7 @@ function PreferenciasPage() {
       return;
     }
     setUploadingSignature(true);
-    if (branding.signature_path) {
-      await supabase.storage.from("clinic-assets").remove([branding.signature_path]);
-    }
+    const previous = branding.signature_path;
     const path = `assinatura-${Date.now()}.png`;
     const up = await supabase.storage.from("clinic-assets").upload(path, file, {
       cacheControl: "3600", upsert: true, contentType: file.type,
@@ -196,7 +198,7 @@ function PreferenciasPage() {
       return;
     }
     const { data: pub } = supabase.storage.from("clinic-assets").getPublicUrl(path);
-    await save({ ...branding, signature_path: path, signature_url: pub.publicUrl });
+    if (await save({ ...branding, signature_path: path, signature_url: pub.publicUrl })) await removeAsset(previous);
     setUploadingSignature(false);
     e.target.value = "";
   }
@@ -210,8 +212,8 @@ function PreferenciasPage() {
       destructive: true,
     });
     if (!ok) return;
-    await supabase.storage.from("clinic-assets").remove([branding.signature_path]);
-    await save({ ...branding, signature_path: undefined, signature_url: undefined });
+    const previous = branding.signature_path;
+    if (await save({ ...branding, signature_path: undefined, signature_url: undefined })) await removeAsset(previous);
   }
 
   async function removeLogo() {
@@ -223,8 +225,8 @@ function PreferenciasPage() {
       destructive: true,
     });
     if (!ok) return;
-    await supabase.storage.from("clinic-assets").remove([branding.logo_path]);
-    await save({ ...branding, logo_path: undefined, logo_url: undefined });
+    const previous = branding.logo_path;
+    if (await save({ ...branding, logo_path: undefined, logo_url: undefined })) await removeAsset(previous);
   }
 
   // ---- Templates handlers ----
