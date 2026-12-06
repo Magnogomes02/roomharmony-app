@@ -230,6 +230,7 @@ export type Database = {
           valid_from: string
           valid_to: string
         }
+        ComputedFields: never
         Insert: {
           authorized_at?: string
           authorized_by?: string | null
@@ -408,6 +409,7 @@ export type Database = {
           previous_end_date: string
           source: string
         }
+        ComputedFields: never
         Insert: {
           contract_id: string
           created_at?: string
@@ -477,6 +479,13 @@ export type Database = {
         }
         Relationships: [
           {
+            foreignKeyName: "contract_schedules_addendum_id_fkey"
+            columns: ["addendum_id"]
+            isOneToOne: false
+            referencedRelation: "contract_addenda"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "contract_schedules_contract_id_fkey"
             columns: ["contract_id"]
             isOneToOne: false
@@ -495,12 +504,6 @@ export type Database = {
       contracts: {
         Row: {
           agenda_pending: boolean
-          last_renewed_at: string | null
-          non_renewal_at: string | null
-          non_renewal_by: string | null
-          non_renewal_reason: string | null
-          renewal_count: number
-          renewal_decision: string
           cancel_effective_month: string | null
           cancel_reason: string | null
           cancelled_at: string | null
@@ -510,10 +513,16 @@ export type Database = {
           end_date: string | null
           extra_clauses: string | null
           id: string
+          last_renewed_at: string | null
           locador_name: string | null
           monthly_value: number
+          non_renewal_at: string | null
+          non_renewal_by: string | null
+          non_renewal_reason: string | null
           notes: string | null
           professional_id: string
+          renewal_count: number
+          renewal_decision: string
           room_id: string | null
           signature_hash: string | null
           signed_at: string | null
@@ -531,12 +540,6 @@ export type Database = {
         ComputedFields: never
         Insert: {
           agenda_pending?: boolean
-          last_renewed_at?: string | null
-          non_renewal_at?: string | null
-          non_renewal_by?: string | null
-          non_renewal_reason?: string | null
-          renewal_count?: number
-          renewal_decision?: string
           cancel_effective_month?: string | null
           cancel_reason?: string | null
           cancelled_at?: string | null
@@ -546,10 +549,16 @@ export type Database = {
           end_date?: string | null
           extra_clauses?: string | null
           id?: string
+          last_renewed_at?: string | null
           locador_name?: string | null
           monthly_value?: number
+          non_renewal_at?: string | null
+          non_renewal_by?: string | null
+          non_renewal_reason?: string | null
           notes?: string | null
           professional_id: string
+          renewal_count?: number
+          renewal_decision?: string
           room_id?: string | null
           signature_hash?: string | null
           signed_at?: string | null
@@ -566,12 +575,6 @@ export type Database = {
         }
         Update: {
           agenda_pending?: boolean
-          last_renewed_at?: string | null
-          non_renewal_at?: string | null
-          non_renewal_by?: string | null
-          non_renewal_reason?: string | null
-          renewal_count?: number
-          renewal_decision?: string
           cancel_effective_month?: string | null
           cancel_reason?: string | null
           cancelled_at?: string | null
@@ -581,10 +584,16 @@ export type Database = {
           end_date?: string | null
           extra_clauses?: string | null
           id?: string
+          last_renewed_at?: string | null
           locador_name?: string | null
           monthly_value?: number
+          non_renewal_at?: string | null
+          non_renewal_by?: string | null
+          non_renewal_reason?: string | null
           notes?: string | null
           professional_id?: string
+          renewal_count?: number
+          renewal_decision?: string
           room_id?: string | null
           signature_hash?: string | null
           signed_at?: string | null
@@ -1465,13 +1474,13 @@ export type Database = {
           locked_at: string | null
           professional_id: string
           signature_hash: string | null
-          signed_attachment_id: string | null
           signed_at: string | null
+          signed_attachment_id: string | null
           signer_cpf_masked: string | null
           signer_ip: string | null
           signer_name: string | null
           signer_user_agent: string | null
-          snapshot: Json
+          snapshot: NonNullable<Json>
           snapshot_hash: string
           status: string
           token_hash: string
@@ -1492,13 +1501,13 @@ export type Database = {
           locked_at?: string | null
           professional_id: string
           signature_hash?: string | null
-          signed_attachment_id?: string | null
           signed_at?: string | null
+          signed_attachment_id?: string | null
           signer_cpf_masked?: string | null
           signer_ip?: string | null
           signer_name?: string | null
           signer_user_agent?: string | null
-          snapshot: Json
+          snapshot: NonNullable<Json>
           snapshot_hash: string
           status?: string
           token_hash: string
@@ -1518,13 +1527,13 @@ export type Database = {
           locked_at?: string | null
           professional_id?: string
           signature_hash?: string | null
-          signed_attachment_id?: string | null
           signed_at?: string | null
+          signed_attachment_id?: string | null
           signer_cpf_masked?: string | null
           signer_ip?: string | null
           signer_name?: string | null
           signer_user_agent?: string | null
-          snapshot?: Json
+          snapshot?: NonNullable<Json>
           snapshot_hash?: string
           status?: string
           token_hash?: string
@@ -1587,6 +1596,23 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      _contract_occurrences: {
+        Args: { _contract_id: string; _from: string; _to: string }
+        Returns: {
+          end_at: string
+          room_id: string
+          start_at: string
+        }[]
+      }
+      _notify_gestores: {
+        Args: {
+          _dedupe_key: string
+          _message: string
+          _metadata: Json
+          _subject: string
+        }
+        Returns: number
+      }
       apply_pending_credits: { Args: { _module: string }; Returns: number }
       cancel_contract: {
         Args: {
@@ -1601,26 +1627,13 @@ export type Database = {
         Args: { _addendum_id: string; _reason?: string }
         Returns: Json
       }
-      cancel_signature_request: {
-        Args: { _request_id: string }
-        Returns: Json
-      }
       cancel_receivable: {
         Args: { _cancel_type: string; _reason: string; _receivable_id: string }
         Returns: Json
       }
+      cancel_signature_request: { Args: { _request_id: string }; Returns: Json }
       clinic_today: { Args: Record<PropertyKey, never>; Returns: string }
       contract_delete_impact: { Args: { _contract_id: string }; Returns: Json }
-      create_contract_schedule_addendum: {
-        Args: {
-          _contract_id: string
-          _effective_date: string
-          _new_value?: number
-          _notes?: string
-          _rows: Json
-        }
-        Returns: Json
-      }
       convert_contract_prebookings: {
         Args: { _contract_id: string; _from: string; _to: string }
         Returns: Json
@@ -1631,6 +1644,16 @@ export type Database = {
           _effective_month: string
           _new_value: number
           _notes?: string
+        }
+        Returns: Json
+      }
+      create_contract_schedule_addendum: {
+        Args: {
+          _contract_id: string
+          _effective_date: string
+          _new_value?: number
+          _notes?: string
+          _rows: Json
         }
         Returns: Json
       }
@@ -1649,13 +1672,13 @@ export type Database = {
         Args: { _contract_id: string; _reason?: string }
         Returns: Json
       }
-      generate_contract_receivables: {
-        Args: { _contract_id: string }
-        Returns: number
-      }
       generate_contract_bookings: {
         Args: { _contract_id: string; _from: string; _to: string }
         Returns: Json
+      }
+      generate_contract_receivables: {
+        Args: { _contract_id: string }
+        Returns: number
       }
       has_role: {
         Args: {
@@ -1669,7 +1692,14 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number
       }
-      notify_certificate_expiry: { Args: never; Returns: number }
+      notify_certificate_expiry: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      process_contract_renewals: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       receivable_effective_status: {
         Args: {
           _amount_due: number
@@ -1681,7 +1711,6 @@ export type Database = {
         }
         Returns: string
       }
-      process_contract_renewals: { Args: Record<PropertyKey, never>; Returns: Json }
       recompute_receivable_summary: {
         Args: { _receivable_id: string }
         Returns: string
@@ -1727,7 +1756,12 @@ export type Database = {
         Returns: Json
       }
       signature_open: {
-        Args: { _cpf: string; _ip?: string; _token: string; _user_agent?: string }
+        Args: {
+          _cpf: string
+          _ip?: string
+          _token: string
+          _user_agent?: string
+        }
         Returns: Json
       }
       sync_all_prebookings: { Args: Record<PropertyKey, never>; Returns: Json }
@@ -1735,10 +1769,7 @@ export type Database = {
         Args: { _contract_id: string }
         Returns: Json
       }
-      undo_non_renewal: {
-        Args: { _contract_id: string }
-        Returns: Json
-      }
+      undo_non_renewal: { Args: { _contract_id: string }; Returns: Json }
       write_audit: {
         Args: {
           _action: string
