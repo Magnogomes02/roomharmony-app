@@ -311,10 +311,13 @@ export function signPdf(bytes: Uint8Array, cert: LoadedCertificate, opts: SignOp
     key: cert.privateKey,
     certificate: cert.certificate,
     digestAlgorithm: forge.pki.oids.sha256,
+    // A ordem importa: validadores (como o do ITI) reordenam os atributos pela codificação
+    // DER antes de conferir a assinatura, e o node-forge assina na ordem informada.
+    // contentType, signingTime e messageDigest já é a ordem DER; fora dela, a assinatura reprova.
     authenticatedAttributes: [
       { type: forge.pki.oids.contentType, value: forge.pki.oids.data },
-      { type: forge.pki.oids.messageDigest },
       { type: forge.pki.oids.signingTime, value: opts.date },
+      { type: forge.pki.oids.messageDigest },
     ],
   });
   p7.sign({ detached: true });
