@@ -20,6 +20,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import DOMPurify from "dompurify";
 import { toast } from "sonner";
 import {
   DEFAULT_SHIFTS, SHIFT_LABELS, loadShiftDefaults, saveShiftDefaults,
@@ -824,7 +825,7 @@ function PreferenciasPage() {
             <div
               className="prose prose-sm max-w-none [&_p]:my-2 [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_h1]:font-bold [&_h2]:font-bold [&_h3]:font-bold [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6"
               style={{ textAlign: "justify" }}
-              dangerouslySetInnerHTML={{ __html: tplForm.body_html || "<p><em>(modelo vazio)</em></p>" }}
+              dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(tplForm.body_html || "<p><em>(modelo vazio)</em></p>") }}
             />
             <div
               className="mt-10 border-t border-dashed border-muted-foreground/50 pt-3 text-center text-xs text-muted-foreground"
