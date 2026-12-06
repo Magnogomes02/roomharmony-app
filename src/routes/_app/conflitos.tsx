@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { BOOKING_SOURCE_LABELS, BOOKING_STATUS_LABELS, CONFLICT_STATUS_LABELS, labelOf } from "@/lib/labels";
 import { countPendingConflicts, findOverlappingBookings, registerBookingConflicts } from "@/lib/scheduleConflicts";
+import { moveBooking } from "@/lib/bookingMove";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { useTableSort } from "@/hooks/useTableSort";
 
@@ -209,11 +210,10 @@ function ConflitosPage() {
       }
     }
 
-    const { error } = await supabase.from("bookings").update({
-      room_id, start_at: newStart.toISOString(), end_at: newEnd.toISOString(),
-      status: "ativa",
-    }).eq("id", target.id);
-    if (error) { toast.error("Erro ao ajustar", { description: error.message }); return; }
+    // em reserva de contrato, a data original fica registrada para a agenda não recriá-la
+    const moved = await moveBooking(target, { room_id, start: newStart, end: newEnd });
+    if (!moved.ok) { toast.error("Erro ao ajustar", { description: moved.message }); return; }
+    if (moved.warning) toast.warning("Reserva movida com ressalva", { description: moved.warning });
 
     const other = conflict.a?.id === target.id ? conflict.b : conflict.a;
     let stillOverlapsOther = false;
