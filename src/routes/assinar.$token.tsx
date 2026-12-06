@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo, useRef, useState } from "react";
-import { CheckCircle2, Download, Eraser, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { ArrowLeft, CheckCircle2, Download, Eraser, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -95,6 +95,37 @@ function DocumentBody({ snapshot }: { snapshot: SignatureSnapshot }) {
   );
 }
 
+const TOTAL_STEPS = 3;
+
+/** Cabeçalho de cada passo: onde a pessoa está, o que fazer agora e uma linha de apoio. */
+function StepHeader({
+  n, title, headingRef, children,
+}: { n: number; title: string; headingRef: RefObject<HTMLHeadingElement | null>; children?: ReactNode }) {
+  return (
+    <div className="space-y-1">
+      <p className="text-sm font-medium text-primary-ink">Passo {n} de {TOTAL_STEPS}</p>
+      <h1 ref={headingRef} tabIndex={-1} className="font-serif text-2xl outline-none">{title}</h1>
+      {children && <p className="text-sm text-muted-foreground">{children}</p>}
+    </div>
+  );
+}
+
+/** Faixa fixa no pé da tela: a ação principal fica sempre à vista, sem precisar rolar. */
+function ActionBar({ error, hint, children }: { error?: string | null; hint?: string | null; children: ReactNode }) {
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-10 border-t bg-background px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+      <div className="mx-auto w-full max-w-xl space-y-2">
+        {error ? (
+          <p role="alert" className="text-sm text-destructive">{error}</p>
+        ) : hint ? (
+          <p className="text-center text-sm text-muted-foreground">{hint}</p>
+        ) : null}
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function SignaturePage() {
   const { token } = Route.useParams();
   const [step, setStep] = useState<Step>("cpf");
@@ -107,11 +138,25 @@ function SignaturePage() {
   const [companySigns, setCompanySigns] = useState(false);
   const [agree, setAgree] = useState(false);
   const [hasInk, setHasInk] = useState(false);
+  // o aviso "Assine aqui" some assim que o dedo toca o quadro, sem esperar o primeiro traço terminar
+  const [touched, setTouched] = useState(false);
   const [finalFile, setFinalFile] = useState<{ blob: Blob; fileName: string } | null>(null);
   const pad = useRef<SignaturePadHandle>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // cada passo abre no topo, com o título em foco: sem isso o navegador mantém a rolagem do passo anterior
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    headingRef.current?.focus({ preventScroll: true });
+  }, [step]);
 
   const docLabel = documentType === "aditivo" ? "aditivo" : "contrato";
   const clinic = snapshot?.branding.clinic_name?.trim();
+  const signHint = !hasInk
+    ? "Faça a sua assinatura no quadro acima."
+    : !agree
+      ? "Marque a caixa “Li o documento e concordo” para continuar."
+      : null;
 
   async function unlock(e: React.FormEvent) {
     e.preventDefault();
@@ -177,116 +222,133 @@ function SignaturePage() {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 
+  const hasBar = step === "read" || step === "sign";
+
   return (
-    <div className="min-h-screen bg-background">
-      <main className="mx-auto w-full max-w-xl px-4 py-6 sm:py-10">
-        <header className="mb-6 flex items-center gap-2">
+    <div className="min-h-dvh bg-background">
+      <main className={`mx-auto w-full max-w-xl px-4 py-6 sm:py-10${hasBar ? " pb-44" : ""}`}>
+        <header className="mb-4 flex items-center gap-2">
           <ShieldCheck className="h-5 w-5 text-primary-ink" aria-hidden="true" />
           <p className="font-serif text-lg">{clinic || "Assinatura de documento"}</p>
         </header>
 
         {step === "cpf" && (
-          <Card>
-            <CardContent className="space-y-5 p-5 sm:p-6">
-              <div className="space-y-1">
-                <h1 className="font-serif text-2xl">Assinar documento</h1>
-                <p className="text-sm text-muted-foreground">
-                  Para ler e assinar, confirme o seu CPF. É o mesmo que está no seu cadastro na clínica.
-                </p>
-              </div>
-              <form onSubmit={unlock} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="cpf">CPF</Label>
-                  <Input
-                    id="cpf" value={cpf} onChange={(e) => setCpf(maskCpf(e.target.value))}
-                    inputMode="numeric" autoComplete="off" placeholder="000.000.000-00"
-                    className="h-12 text-lg" aria-describedby={error ? "cpf-error" : undefined}
-                  />
-                </div>
-                {error && <p id="cpf-error" role="alert" className="text-sm text-destructive">{error}</p>}
-                <Button type="submit" size="lg" className="h-12 w-full" disabled={busy}>
-                  {busy ? "Conferindo..." : "Continuar"}
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
-        )}
-
-        {step === "read" && snapshot && (
           <div className="space-y-4">
+            <StepHeader n={1} title="Confirme o seu CPF" headingRef={headingRef}>
+              Digite o CPF do seu cadastro na clínica para ler e assinar o documento.
+            </StepHeader>
             <Card>
               <CardContent className="p-5 sm:p-6">
-                <DocumentBody snapshot={snapshot} />
+                <form onSubmit={unlock} className="space-y-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="cpf">CPF</Label>
+                    <Input
+                      id="cpf" value={cpf} onChange={(e) => setCpf(maskCpf(e.target.value))}
+                      inputMode="numeric" autoComplete="off" placeholder="000.000.000-00"
+                      className="h-12 text-lg" aria-describedby={error ? "cpf-error" : undefined}
+                    />
+                  </div>
+                  {error && <p id="cpf-error" role="alert" className="text-sm text-destructive">{error}</p>}
+                  <Button type="submit" size="lg" className="h-12 w-full" disabled={busy}>
+                    {busy ? "Conferindo..." : "Continuar"}
+                  </Button>
+                </form>
               </CardContent>
             </Card>
-            <Button size="lg" className="h-12 w-full" onClick={() => { setError(null); setStep("sign"); }}>
-              Li o documento, quero assinar
-            </Button>
           </div>
         )}
 
+        {step === "read" && snapshot && (
+          <>
+            <div className="space-y-4">
+              <StepHeader n={2} title="Leia o documento" headingRef={headingRef}>
+                Leia com atenção. Quando terminar, toque no botão “Li o documento, quero assinar”.
+              </StepHeader>
+              <Card>
+                <CardContent className="p-5 sm:p-6">
+                  <DocumentBody snapshot={snapshot} />
+                </CardContent>
+              </Card>
+            </div>
+            <ActionBar>
+              <Button size="lg" className="h-12 w-full" onClick={() => { setError(null); setStep("sign"); }}>
+                Li o documento, quero assinar
+              </Button>
+            </ActionBar>
+          </>
+        )}
+
         {step === "sign" && snapshot && (
-          <Card>
-            <CardContent className="space-y-5 p-5 sm:p-6">
-              <div className="space-y-1">
-                <h1 className="font-serif text-2xl">Sua assinatura</h1>
-                <p className="text-sm text-muted-foreground">
-                  Assinando o {docLabel} como <strong className="text-foreground">{signerName}</strong>.
-                  Use o dedo para assinar no quadro abaixo.
-                </p>
+          <>
+            <div className="space-y-5">
+              <div className="space-y-3">
+                <button
+                  type="button" disabled={busy}
+                  onClick={() => { setError(null); setStep("read"); }}
+                  className="inline-flex min-h-10 items-center gap-1 text-sm text-primary-ink underline-offset-4 hover:underline disabled:opacity-50"
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Rever o documento
+                </button>
+                <StepHeader n={3} title="Assine com o dedo" headingRef={headingRef}>
+                  <strong className="text-foreground">{signerName}</strong> assina o {docLabel}. Desenhe a sua assinatura no quadro.
+                </StepHeader>
               </div>
 
-              {companySigns && (
-                <div role="note" className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
-                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary-ink" aria-hidden="true" />
-                  <p>
-                    {clinic || "A clínica"} também assina este {docLabel}, com o certificado digital da empresa. A cópia
-                    que você baixar no final já terá as duas assinaturas.
-                  </p>
-                </div>
-              )}
-
               <div>
-                <div className="overflow-hidden rounded-lg border-2 border-dashed border-border bg-card">
+                <div
+                  className="relative overflow-hidden rounded-lg border-2 border-dashed border-border bg-card"
+                  onPointerDown={() => setTouched(true)}
+                >
                   <SignaturePad ref={pad} onChange={setHasInk} height={200} />
+                  {!hasInk && !touched && (
+                    <span aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-content-center text-sm text-muted-foreground">
+                      Assine aqui com o dedo
+                    </span>
+                  )}
                 </div>
                 <div className="mt-2 flex justify-end">
                   <Button
                     type="button" variant="outline" size="sm" className="max-md:min-h-10"
-                    onClick={() => pad.current?.clear()}
+                    onClick={() => { pad.current?.clear(); setTouched(false); }}
                   >
                     <Eraser className="mr-2 h-4 w-4" /> Limpar
                   </Button>
                 </div>
               </div>
 
-              <div className="flex items-start gap-3">
-                <Checkbox id="agree" checked={agree} onCheckedChange={(v) => setAgree(v === true)} className="mt-1" />
-                <Label htmlFor="agree" className="cursor-pointer text-sm font-normal leading-snug">
-                  Li o {docLabel} e concordo com o seu conteúdo. Entendo que esta assinatura eletrônica
-                  fica registrada com data, hora e dados do meu aparelho.
-                </Label>
-              </div>
+              <label htmlFor="agree" className="flex cursor-pointer items-start gap-3 rounded-lg border bg-card p-3">
+                <Checkbox id="agree" checked={agree} onCheckedChange={(v) => setAgree(v === true)} className="mt-0.5 h-5 w-5" />
+                <span className="text-sm leading-snug">
+                  <span className="font-medium">Li o {docLabel} e concordo com o seu conteúdo.</span>
+                  <span className="mt-1 block text-muted-foreground">
+                    A assinatura fica registrada com data, hora e dados do seu aparelho.
+                  </span>
+                </span>
+              </label>
 
-              {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-
-              <div className="grid gap-2 sm:grid-cols-2">
-                <Button type="button" variant="outline" size="lg" className="h-12" onClick={() => setStep("read")} disabled={busy}>
-                  Voltar ao documento
-                </Button>
-                <Button type="button" size="lg" className="h-12" onClick={sign} disabled={busy || !hasInk || !agree}>
-                  {busy ? "Enviando..." : "Assinar e enviar"}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+              {companySigns && (
+                <p className="flex items-start gap-2 text-sm text-muted-foreground">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary-ink" aria-hidden="true" />
+                  <span>
+                    {clinic || "A clínica"} também assina com certificado digital. A cópia que você baixar no final
+                    terá as duas assinaturas.
+                  </span>
+                </p>
+              )}
+            </div>
+            <ActionBar error={error} hint={signHint}>
+              <Button type="button" size="lg" className="h-12 w-full" onClick={sign} disabled={busy || !hasInk || !agree}>
+                {busy ? "Enviando..." : "Assinar e enviar"}
+              </Button>
+            </ActionBar>
+          </>
         )}
 
         {step === "done" && (
           <Card>
             <CardContent className="space-y-4 p-5 text-center sm:p-6">
               <CheckCircle2 className="mx-auto h-10 w-10 text-success-ink" aria-hidden="true" />
-              <h1 className="font-serif text-2xl">Documento assinado</h1>
+              <h1 ref={headingRef} tabIndex={-1} className="font-serif text-2xl outline-none">Documento assinado</h1>
               <p className="text-sm text-muted-foreground">
                 Pronto, {signerName.split(" ")[0]}. O {docLabel} foi assinado e enviado à clínica.
                 Você pode guardar uma cópia em PDF.
@@ -301,7 +363,7 @@ function SignaturePage() {
         {step === "blocked" && (
           <Card>
             <CardContent className="space-y-3 p-5 sm:p-6">
-              <h1 className="font-serif text-2xl">Não foi possível continuar</h1>
+              <h1 ref={headingRef} tabIndex={-1} className="font-serif text-2xl outline-none">Não foi possível continuar</h1>
               <p role="alert" className="text-sm">{error}</p>
             </CardContent>
           </Card>
