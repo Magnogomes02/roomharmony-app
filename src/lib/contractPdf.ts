@@ -690,6 +690,10 @@ export interface AddendumPdfData {
     previous_value: number;
     new_value: number;
     percent: number | null;
+    /** Assinatura já registrada do aditivo; sem ela, vale o dia em que o PDF é gerado. */
+    signed_at?: string | null;
+    /** Data do documento escolhida pelo gestor (YYYY-MM-DD); vale no lugar das outras. */
+    document_date?: string | null;
     /** Tipo do aditivo; sem valor, é reajuste. */
     kind?: "reajuste" | "turnos_salas";
     /** Aditivo de horários: primeiro dia de vigência (YYYY-MM-DD). */
@@ -744,6 +748,8 @@ async function addendumDocument(input: AddendumPdfData, branding: ClinicBranding
   const template = (await loadAddendumTemplates())[kind];
   const data: ContractTemplateRenderData = { ...buildRenderData(input.contract, branding), ...addendumRenderData(a) };
   const valueChanged = Math.abs(a.new_value - a.previous_value) >= 0.005;
+  // os dados do contrato trazem a data em que o contrato foi assinado, não a do aditivo
+  data.DATA_ASSINATURA = formatAnyDateBR(a.document_date || a.signed_at || new Date().toISOString());
   data.ADITIVO_TEXTO_VALOR = renderContractTemplate(addendumValueText(valueChanged), data);
   return {
     title: renderContractTemplate(template.title, data).trim(),
@@ -808,6 +814,8 @@ export interface SignatureSnapshot {
   /** Base do nome do arquivo (sem extensão). */
   file_name_base: string;
   signer_name: string;
+  /** Data do documento escolhida pelo gestor, já formatada: não muda para o dia da assinatura. */
+  document_date?: string;
   /**
    * Corpo já dividido em blocos no navegador do gestor, para o servidor montar o
    * PDF sem interpretar HTML. Pedidos antigos não têm.
@@ -861,6 +869,7 @@ export async function buildAddendumSnapshot(input: AddendumPdfData): Promise<Sig
     branding,
     file_name_base: `aditivo-${input.addendum.number}-${fileSlug(input.contract.professional.full_name)}-${input.addendum.effective_month}`,
     signer_name: input.contract.professional.full_name,
+    ...(input.addendum.document_date ? { document_date: formatAnyDateBR(input.addendum.document_date) } : {}),
   };
 }
 
@@ -905,7 +914,7 @@ export async function renderSnapshotPdf(
 ): Promise<{ blob: Blob; fileName: string }> {
   const signed = !!opts?.locatarioSignature;
   const data: ContractTemplateRenderData = signed
-    ? { ...snapshot.data, DATA_ASSINATURA: opts?.signedDate ?? formatAnyDateBR(new Date().toISOString()) }
+    ? { ...snapshot.data, DATA_ASSINATURA: snapshot.document_date ?? opts?.signedDate ?? formatAnyDateBR(new Date().toISOString()) }
     : snapshot.data;
 
   const doc = new jsPDF({ unit: "pt", format: "a4" });

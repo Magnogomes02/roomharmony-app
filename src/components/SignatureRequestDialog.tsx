@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Copy, ExternalLink, MessageCircle, PenLine } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -34,6 +34,10 @@ interface Props {
   buildSnapshot: () => Promise<SignatureSnapshot>;
   onOpenChange: (open: boolean) => void;
   onChanged: () => void;
+  /** Opções do documento, mostradas antes de gerar o link. */
+  options?: ReactNode;
+  /** Impede gerar o link enquanto as opções não estiverem válidas. */
+  optionsInvalid?: boolean;
 }
 
 function errorMessage(err: unknown): string {
@@ -56,7 +60,7 @@ const STATUS_LABEL: Record<string, string> = {
   cancelado: "Cancelado",
 };
 
-export function SignatureRequestDialog({ target, buildSnapshot, onOpenChange, onChanged }: Props) {
+export function SignatureRequestDialog({ target, buildSnapshot, onOpenChange, onChanged, options, optionsInvalid }: Props) {
   const { confirm } = useConfirm();
   const [requests, setRequests] = useState<SignatureRequest[]>([]);
   const [loading, setLoading] = useState(false);
@@ -230,6 +234,7 @@ export function SignatureRequestDialog({ target, buildSnapshot, onOpenChange, on
                     </SelectContent>
                   </Select>
                 </div>
+                {options}
                 {pending && (
                   <p className="text-sm text-muted-foreground">
                     Há um link aguardando assinatura, válido até {formatAnyDateBR(pending.expires_at)}. O endereço não pode
@@ -282,7 +287,7 @@ export function SignatureRequestDialog({ target, buildSnapshot, onOpenChange, on
             Fechar
           </Button>
           {!signed && !link && (
-            <Button type="button" onClick={() => void create()} disabled={creating}>
+            <Button type="button" onClick={() => void create()} disabled={creating || optionsInvalid}>
               {creating ? "Gerando..." : pending ? "Gerar novo link" : "Gerar link de assinatura"}
             </Button>
           )}

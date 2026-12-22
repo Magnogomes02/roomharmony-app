@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -19,6 +19,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { useConfirm } from "@/components/ConfirmDialog";
+import { DocumentDateField, isDocumentDateValid, type DocumentDate } from "@/components/DocumentDateField";
 import { ScheduleTimeline } from "@/components/ScheduleTimeline";
 import { SignatureRequestDialog, type SignatureTarget } from "@/components/SignatureRequestDialog";
 import {
@@ -186,6 +187,10 @@ export function ContractAddendumDialog({
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [sigAddendum, setSigAddendum] = useState<Addendum | null>(null);
+  // data do documento: perguntada a cada PDF e a cada link, não fica guardada
+  const [docDate, setDocDate] = useState<DocumentDate>(null);
+  const [sigDate, setSigDate] = useState<DocumentDate>(null);
+  const [pdfRequest, setPdfRequest] = useState<{ addendum: Addendum; date: DocumentDate } | null>(null);
 
   // grade e prévia
   const [effDate, setEffDate] = useState("");
@@ -252,6 +257,8 @@ export function ContractAddendumDialog({
     setPercent("");
     setValue("");
     setNotes("");
+    setDocDate(null);
+    setPdfRequest(null);
     setAddenda([]);
     const floor = contract.start_date > todayStr ? contract.start_date : todayStr;
     setEffDate(initialMonth && initialMonth > floor ? initialMonth : floor);
@@ -341,6 +348,7 @@ export function ContractAddendumDialog({
     : valueInvalid ? "Corrija o novo valor mensal."
     : !scheduleChanged && !valueChanged ? "Altere um horário ou o valor mensal para criar o aditivo."
     : dateError ? dateError
+    : !isDocumentDateValid(docDate) ? "Informe uma data do documento válida ou volte à data padrão."
     : scheduleChanged && planLoading ? "Calculando o efeito na agenda…"
     : scheduleChanged && planError ? planError
     : null;
@@ -439,7 +447,7 @@ export function ContractAddendumDialog({
   }
 
   /** Dados do aditivo para o PDF e para o documento enviado à assinatura. */
-  async function addendumPdfInput(a: Addendum): Promise<AddendumPdfData> {
+  async function addendumPdfInput(a: Addendum, documentDate: DocumentDate): Promise<AddendumPdfData> {
     const pdfData = buildPdfData();
     if (!pdfData) throw new Error("Dados incompletos do contrato para gerar o PDF.");
     const isSchedule = a.kind === "turnos_salas";
@@ -454,6 +462,8 @@ export function ContractAddendumDialog({
         percent: a.percent == null ? null : Number(a.percent),
         kind: isSchedule ? "turnos_salas" : "reajuste",
         effective_date: a.effective_date,
+        signed_at: a.signed_at,
+        document_date: documentDate,
         kept_lines: isSchedule ? await keptLinesOf(a) : undefined,
         schedule_lines: isSchedule ? changes.included : undefined,
         changed_lines: isSchedule ? changes.changed : undefined,
@@ -468,10 +478,10 @@ export function ContractAddendumDialog({
    * gestor desistir) e "warn" gera sem ela e avisa.
    */
   async function produceAddendumPdf(
-    a: Addendum, onFailure: "ask" | "warn",
+    a: Addendum, onFailure: "ask" | "warn", documentDate: DocumentDate,
   ): Promise<{ blob: Blob; fileName: string; signed: boolean } | null> {
     if (!contract) throw new Error("Contrato não carregado.");
-    const input = await addendumPdfInput(a);
+    const input = await addendumPdfInput(a, documentDate);
     const result = await requestCompanySignature(contract.id, a.id, await buildAddendumSnapshot(input));
     if (result.kind === "signed") return { blob: result.blob, fileName: result.fileName, signed: true };
     if (result.kind === "failed") {
@@ -493,9 +503,9 @@ export function ContractAddendumDialog({
   }
 
   /** Gera o PDF do aditivo, anexa ao contrato (se ainda não houver) e devolve o arquivo. */
-  async function buildAndAttach(a: Addendum, onFailure: "ask" | "warn") {
+  async function buildAndAttach(a: Addendum, onFailure: "ask" | "warn", documentDate: DocumentDate) {
     if (!contract) throw new Error("Contrato não carregado.");
-    const file = await produceAddendumPdf(a, onFailure);
+    const file = await produceAddendumPdf(a, onFailure, documentDate);
     if (!file) return null;
     const { blob, fileName } = file;
 
@@ -552,7 +562,7 @@ export function ContractAddendumDialog({
       let pdfOk = true;
       if (row) {
         try {
-          const file = await buildAndAttach(row as Addendum, "warn");
+          const file = await buildAndAttach(row as Addendum, "warn", docDate);
           if (file) saveBlob(file.blob, file.fileName);
         } catch (err) {
           pdfOk = false;
@@ -576,6 +586,7 @@ export function ContractAddendumDialog({
       setPercent("");
       setValue("");
       setNotes("");
+      setDocDate(null);
       await loadAddenda(contract.id);
       onChanged();
       setTab("historico");
@@ -660,7 +671,7 @@ export function ContractAddendumDialog({
         const { data: row, error: rowError } = await supabase
           .from("contract_addenda").select("*").eq("id", res.addendum_id).single();
         if (rowError) throw rowError;
-        const file = await buildAndAttach(row as Addendum, "warn");
+        const file = await buildAndAttach(row as Addendum, "warn", docDate);
         if (file) saveBlob(file.blob, file.fileName);
       } catch (err) {
         toast.warning("Aditivo criado, mas o PDF não foi gerado", {
@@ -680,6 +691,7 @@ export function ContractAddendumDialog({
       setPercent("");
       setValue("");
       setNotes("");
+      setDocDate(null);
       await loadAddenda(contract.id);
       onChanged();
       // leva o gestor ao histórico, onde o aditivo novo aparece com o PDF e a assinatura
@@ -726,7 +738,12 @@ export function ContractAddendumDialog({
           }
         }
       }
-      const file = await buildAndAttach(a, "ask");
+      // ainda sem arquivo: pergunta a data antes de gerar (assinado ou cancelado mantém a sua)
+      if (a.status === "emitido") {
+        setPdfRequest({ addendum: a, date: null });
+        return;
+      }
+      const file = await buildAndAttach(a, "ask", null);
       if (!file) return;
       saveBlob(file.blob, file.fileName);
       await loadAddenda(contract.id);
@@ -737,14 +754,14 @@ export function ContractAddendumDialog({
     }
   }
 
-  /** Refaz o PDF anexado de um aditivo ainda não assinado (o anexo guardado não muda sozinho). */
-  async function regenerateAddendum(a: Addendum) {
+  /** Gera ou refaz o PDF anexado de um aditivo ainda não assinado (o anexo guardado não muda sozinho). */
+  async function regenerateAddendum(a: Addendum, documentDate: DocumentDate) {
     if (!contract) return;
     setBusyId(a.id);
     try {
       let signed: boolean;
       if (!a.attachment_id) {
-        const file = await buildAndAttach(a, "ask");
+        const file = await buildAndAttach(a, "ask", documentDate);
         if (!file) return;
         signed = file.signed;
         saveBlob(file.blob, file.fileName);
@@ -752,7 +769,7 @@ export function ContractAddendumDialog({
         const old = await supabase
           .from("contract_attachments").select("file_path").eq("id", a.attachment_id).single();
         if (old.error) throw old.error;
-        const file = await produceAddendumPdf(a, "ask");
+        const file = await produceAddendumPdf(a, "ask", documentDate);
         if (!file) return;
         signed = file.signed;
         const { blob, fileName } = file;
@@ -774,7 +791,8 @@ export function ContractAddendumDialog({
         await supabase.storage.from("contract-attachments").remove([old.data.file_path]);
         saveBlob(blob, fileName);
       }
-      toast.success(signed ? "PDF gerado novamente, assinado pela empresa" : "PDF gerado novamente", {
+      const done = a.attachment_id ? "PDF gerado novamente" : "PDF gerado";
+      toast.success(signed ? `${done}, assinado pela empresa` : done, {
         description: "Se havia um link de assinatura pendente, gere um novo.",
       });
       await loadAddenda(contract.id);
@@ -1111,6 +1129,11 @@ export function ContractAddendumDialog({
                   />
                 </div>
 
+                <DocumentDateField
+                  value={docDate} onChange={setDocDate} disabled={saving}
+                  defaultDate={todayStr} defaultHint="padrão: dia em que o PDF é gerado" scope="este PDF"
+                />
+
                 {scheduleChanged && (
                   <section className="space-y-2">
                     <h3 className="font-serif text-lg">Prévia antes de criar</h3>
@@ -1240,7 +1263,7 @@ export function ContractAddendumDialog({
                                   <Button
                                     type="button" size="icon" variant="ghost"
                                     title="Assinatura pelo celular" aria-label={`Enviar o ${a.addendum_number}º aditivo para assinatura pelo celular`}
-                                    onClick={() => setSigAddendum(a)}
+                                    onClick={() => { setSigDate(null); setSigAddendum(a); }}
                                   >
                                     <PenLine className="h-4 w-4" />
                                   </Button>
@@ -1258,7 +1281,7 @@ export function ContractAddendumDialog({
                                     type="button" size="icon" variant="ghost"
                                     title="Gerar o PDF novamente" aria-label={`Gerar novamente o PDF do ${a.addendum_number}º aditivo`}
                                     disabled={busyId === a.id}
-                                    onClick={() => void regenerateAddendum(a)}
+                                    onClick={() => setPdfRequest({ addendum: a, date: null })}
                                   >
                                     <RefreshCw className="h-4 w-4" />
                                   </Button>
@@ -1311,12 +1334,51 @@ export function ContractAddendumDialog({
       </DialogContent>
     </Dialog>
 
+    <Dialog open={!!pdfRequest} onOpenChange={(o) => { if (!o) setPdfRequest(null); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="font-serif">Gerar o PDF do {pdfRequest?.addendum.addendum_number}º aditivo</DialogTitle>
+          <DialogDescription>
+            {pdfRequest?.addendum.attachment_id
+              ? "O PDF anexado ao contrato será trocado pelo novo."
+              : "O PDF será baixado e anexado ao contrato."}
+          </DialogDescription>
+        </DialogHeader>
+        {pdfRequest && (
+          <DocumentDateField
+            value={pdfRequest.date} onChange={(date) => setPdfRequest({ ...pdfRequest, date })}
+            defaultDate={todayStr} defaultHint="padrão: dia em que o PDF é gerado" scope="este PDF"
+          />
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => setPdfRequest(null)}>Voltar</Button>
+          <Button
+            type="button" disabled={!pdfRequest || !isDocumentDateValid(pdfRequest.date)}
+            onClick={() => {
+              if (!pdfRequest) return;
+              setPdfRequest(null);
+              void regenerateAddendum(pdfRequest.addendum, pdfRequest.date);
+            }}
+          >
+            Gerar PDF
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
     <SignatureRequestDialog
       target={sigTarget}
       buildSnapshot={async () => {
         if (!sigAddendum) throw new Error("Aditivo não selecionado.");
-        return buildAddendumSnapshot(await addendumPdfInput(sigAddendum));
+        return buildAddendumSnapshot(await addendumPdfInput(sigAddendum, sigDate));
       }}
+      options={(
+        <DocumentDateField
+          value={sigDate} onChange={setSigDate}
+          defaultHint="dia em que o profissional assinar" scope="este link"
+        />
+      )}
+      optionsInvalid={!isDocumentDateValid(sigDate)}
       onOpenChange={(o) => { if (!o) setSigAddendum(null); }}
       onChanged={() => { if (contract) void loadAddenda(contract.id); onChanged(); }}
     />
