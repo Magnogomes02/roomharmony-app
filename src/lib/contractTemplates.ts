@@ -102,31 +102,36 @@ export const CONTRACT_TEMPLATE_VARIABLES = CONTRACT_TEMPLATE_VARIABLE_GROUPS.fla
  * Variáveis exclusivas dos aditivos, preenchidas por `contractPdf`. Ficam fora da
  * lista acima porque não valem no editor de modelos de contrato.
  */
-const ADDENDUM_VARIABLE_KEYS = [
-  "ADITIVO_NUMERO",
-  "ADITIVO_VALOR_ANTERIOR",
-  "ADITIVO_VALOR_NOVO",
-  "ADITIVO_VARIACAO",
-  "ADITIVO_VIGENCIA",
-  "ADITIVO_DATA_VIGENCIA",
-  "ADITIVO_HORARIOS",
-  "ADITIVO_HORARIOS_ALTERADOS",
-  "ADITIVO_HORARIOS_REMOVIDOS",
-];
+export const ADDENDUM_COMMON_VARIABLES: ContractVariableGroup = {
+  group: "Aditivo",
+  items: [
+    { key: "ADITIVO_NUMERO", description: "Número do aditivo" },
+    { key: "ADITIVO_VALOR_ANTERIOR", description: "Valor mensal anterior" },
+    { key: "ADITIVO_VALOR_NOVO", description: "Valor mensal novo" },
+    { key: "ADITIVO_VARIACAO", description: "Percentual de variação (vazio quando não há)" },
+    { key: "ADITIVO_VIGENCIA", description: "Mês em que o valor começa a valer" },
+  ],
+};
 
-const KNOWN_KEYS = new Set([...CONTRACT_TEMPLATE_VARIABLES.map((v) => v.key), ...ADDENDUM_VARIABLE_KEYS]);
+export const ADDENDUM_SCHEDULE_VARIABLES: ContractVariableGroup = {
+  group: "Horários do aditivo",
+  items: [
+    { key: "ADITIVO_HORARIOS_RESUMO", description: "Horários mantidos, alterados, excluídos e incluídos, só os que houver" },
+    { key: "ADITIVO_TEXTO_VALOR", description: "Frase do valor: muda sozinha se o valor foi alterado ou mantido" },
+    { key: "ADITIVO_DATA_VIGENCIA", description: "Dia em que os horários começam a valer" },
+    { key: "ADITIVO_HORARIOS_MANTIDOS", description: "Apenas os horários mantidos" },
+    { key: "ADITIVO_HORARIOS_ALTERADOS", description: "Apenas os horários alterados" },
+    { key: "ADITIVO_HORARIOS_REMOVIDOS", description: "Apenas os horários excluídos" },
+    { key: "ADITIVO_HORARIOS", description: "Apenas os horários incluídos" },
+  ],
+};
+
+const ADDENDUM_VARIABLES = [...ADDENDUM_COMMON_VARIABLES.items, ...ADDENDUM_SCHEDULE_VARIABLES.items];
+
+const KNOWN_KEYS = new Set([...CONTRACT_TEMPLATE_VARIABLES, ...ADDENDUM_VARIABLES].map((v) => v.key));
 
 /** Podem ficar vazias de propósito (não viram linha para preencher à mão). */
 const OPTIONAL_KEYS = new Set(["ADITIVO_VARIACAO", "CLAUSULAS_ADICIONAIS", "OBSERVACOES_INTERNAS"]);
-
-const ADDENDUM_LABELS: Record<string, string> = {
-  ADITIVO_NUMERO: "Número do aditivo",
-  ADITIVO_VALOR_ANTERIOR: "Valor anterior",
-  ADITIVO_VALOR_NOVO: "Valor novo",
-  ADITIVO_VIGENCIA: "Mês de vigência",
-  ADITIVO_DATA_VIGENCIA: "Data de vigência",
-  ADITIVO_HORARIOS: "Horários do aditivo",
-};
 
 /**
  * Variáveis do texto que sairiam como linha em branco (ou sem substituição),
@@ -137,7 +142,7 @@ export function findBlankVariables(text: string, data: ContractTemplateRenderDat
   for (const [match, key] of text.matchAll(/\{\{\s*([A-Z_][A-Z0-9_]*)\s*\}\}/g)) {
     if (!KNOWN_KEYS.has(key)) { blank.push(match); continue; }
     if (OPTIONAL_KEYS.has(key) || String(data[key] ?? "").trim() !== "") continue;
-    blank.push(CONTRACT_TEMPLATE_VARIABLES.find((v) => v.key === key)?.description ?? ADDENDUM_LABELS[key] ?? key);
+    blank.push([...CONTRACT_TEMPLATE_VARIABLES, ...ADDENDUM_VARIABLES].find((v) => v.key === key)?.description ?? key);
   }
   return blank;
 }

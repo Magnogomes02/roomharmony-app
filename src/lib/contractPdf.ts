@@ -11,7 +11,9 @@ import {
   type SignatureSettings,
 } from "@/lib/contractTemplates";
 import { formatAnyDateBR, formatDateOnlyBR } from "@/lib/dateOnly";
-import { getInitialAddendumTemplate, getScheduleAddendumTemplate } from "@/lib/addendumTemplates";
+import {
+  addendumValueText, expandScheduleSummary, loadAddendumTemplates, scheduleSummaryText, type AddendumScheduleLines,
+} from "@/lib/addendumTemplates";
 
 export interface ContractPdfData {
   professional: {
@@ -692,6 +694,8 @@ export interface AddendumPdfData {
     kind?: "reajuste" | "turnos_salas";
     /** Aditivo de horários: primeiro dia de vigência (YYYY-MM-DD). */
     effective_date?: string | null;
+    /** Aditivo de horários: uma linha por horário que continua como estava. */
+    kept_lines?: string[];
     /** Aditivo de horários: uma linha por horário incluído. */
     schedule_lines?: string[];
     /** Aditivo de horários: uma linha por horário alterado (como era e como fica). */
@@ -701,11 +705,12 @@ export interface AddendumPdfData {
   };
 }
 
-function scheduleSections(a: AddendumPdfData["addendum"]) {
+function scheduleLines(a: AddendumPdfData["addendum"]): AddendumScheduleLines {
   return {
-    included: !!a.schedule_lines?.length,
-    changed: !!a.changed_lines?.length,
-    removed: !!a.removed_lines?.length,
+    kept: a.kept_lines ?? [],
+    changed: a.changed_lines ?? [],
+    removed: a.removed_lines ?? [],
+    included: a.schedule_lines ?? [],
   };
 }
 
@@ -715,6 +720,8 @@ function addendumRenderData(a: AddendumPdfData["addendum"]): ContractTemplateRen
   const pct = a.percent == null
     ? ""
     : `, variação de ${Number(a.percent).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`;
+  const lines = scheduleLines(a);
+  const list = (items: string[]) => (items.length ? items.join("\n") : "Nenhum");
   return {
     ADITIVO_NUMERO: String(a.number),
     ADITIVO_VALOR_ANTERIOR: fmtBRL(a.previous_value),
@@ -722,32 +729,43 @@ function addendumRenderData(a: AddendumPdfData["addendum"]): ContractTemplateRen
     ADITIVO_VARIACAO: pct,
     ADITIVO_VIGENCIA: monthLabel,
     ADITIVO_DATA_VIGENCIA: a.effective_date ? formatDateOnlyBR(a.effective_date) : monthLabel,
-    ADITIVO_HORARIOS: (a.schedule_lines ?? []).join("\n"),
-    ADITIVO_HORARIOS_ALTERADOS: (a.changed_lines ?? []).join("\n"),
-    ADITIVO_HORARIOS_REMOVIDOS: (a.removed_lines ?? []).join("\n"),
+    ADITIVO_HORARIOS_RESUMO: scheduleSummaryText(lines),
+    ADITIVO_HORARIOS_MANTIDOS: list(lines.kept),
+    ADITIVO_HORARIOS_ALTERADOS: list(lines.changed),
+    ADITIVO_HORARIOS_REMOVIDOS: list(lines.removed),
+    ADITIVO_HORARIOS: list(lines.included),
+  };
+}
+
+/** Modelo salvo em Preferências (ou o texto padrão) e os dados que preenchem o aditivo. */
+async function addendumDocument(input: AddendumPdfData, branding: ClinicBranding) {
+  const a = input.addendum;
+  const kind = a.kind === "turnos_salas" ? "turnos_salas" : "reajuste";
+  const template = (await loadAddendumTemplates())[kind];
+  const data: ContractTemplateRenderData = { ...buildRenderData(input.contract, branding), ...addendumRenderData(a) };
+  const valueChanged = Math.abs(a.new_value - a.previous_value) >= 0.005;
+  data.ADITIVO_TEXTO_VALOR = renderContractTemplate(addendumValueText(valueChanged), data);
+  return {
+    title: renderContractTemplate(template.title, data).trim(),
+    body_html: expandScheduleSummary(template.body_html, scheduleLines(a)),
+    data,
   };
 }
 
 /**
- * Gera o PDF do aditivo de reajuste e devolve o arquivo, sem baixá-lo, para o
+ * Gera o PDF do aditivo e devolve o arquivo, sem baixá-lo, para o
  * chamador anexar ao contrato e/ou entregar ao usuário.
  */
 export async function generateAddendumPdf(input: AddendumPdfData): Promise<{ blob: Blob; fileName: string }> {
   const branding = await getClinicBranding();
   const settings = await loadContractTemplatesSettings();
   const sig = settings.signature_settings ?? DEFAULT_SIGNATURE_SETTINGS;
-  const valueChanged = Math.abs(input.addendum.new_value - input.addendum.previous_value) >= 0.005;
-  const template = input.addendum.kind === "turnos_salas"
-    ? getScheduleAddendumTemplate(valueChanged, scheduleSections(input.addendum))
-    : getInitialAddendumTemplate();
-
-  const data = { ...buildRenderData(input.contract, branding), ...addendumRenderData(input.addendum) };
-  const renderedTitle = renderContractTemplate(template.title, data).trim();
+  const { title: renderedTitle, body_html, data } = await addendumDocument(input, branding);
 
   const doc = new jsPDF({ unit: "pt", format: "a4" });
   const headerY = await drawHeader(doc, branding, renderedTitle);
 
-  const blocks = htmlToBlocks(template.body_html);
+  const blocks = htmlToBlocks(body_html);
   const state = { y: headerY };
   const ctx: DrawCtx = {
     doc,
@@ -831,17 +849,13 @@ export async function buildContractSnapshot(contract: ContractPdfData): Promise<
 export async function buildAddendumSnapshot(input: AddendumPdfData): Promise<SignatureSnapshot> {
   const branding = await getClinicBranding();
   const settings = await loadContractTemplatesSettings();
-  const valueChanged = Math.abs(input.addendum.new_value - input.addendum.previous_value) >= 0.005;
-  const template = input.addendum.kind === "turnos_salas"
-    ? getScheduleAddendumTemplate(valueChanged, scheduleSections(input.addendum))
-    : getInitialAddendumTemplate();
-  const data = { ...buildRenderData(input.contract, branding), ...addendumRenderData(input.addendum) };
+  const { title, body_html, data } = await addendumDocument(input, branding);
   return {
     version: 1,
     document_type: "aditivo",
-    title: renderContractTemplate(template.title, data).trim(),
-    body_html: template.body_html,
-    blocks: htmlToBlocks(template.body_html),
+    title,
+    body_html,
+    blocks: htmlToBlocks(body_html),
     data,
     signature_settings: settings.signature_settings ?? DEFAULT_SIGNATURE_SETTINGS,
     branding,

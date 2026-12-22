@@ -16,7 +16,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { CONTRACT_TEMPLATE_VARIABLE_GROUPS, PAGE_BREAK_MARKER } from "@/lib/contractTemplates";
+import { CONTRACT_TEMPLATE_VARIABLE_GROUPS, PAGE_BREAK_MARKER, type ContractVariableGroup } from "@/lib/contractTemplates";
 import { cn } from "@/lib/utils";
 import { ContractAssistantPanel } from "@/components/ContractAssistantPanel";
 
@@ -24,6 +24,10 @@ interface Props {
   value: string;
   onChange: (html: string) => void;
   onPreview?: () => void;
+  /** Variáveis oferecidas no menu; por padrão, as do contrato. */
+  variableGroups?: ContractVariableGroup[];
+  /** O assistente de IA só conhece as variáveis do contrato: desligue nos outros modelos. */
+  assistant?: boolean;
 }
 
 function insertRaw(editor: Editor | null, html: string) {
@@ -44,7 +48,9 @@ function ToolbarBtn({ active, onClick, title, children }: {
   );
 }
 
-export function RichContractEditor({ value, onChange, onPreview }: Props) {
+export function RichContractEditor({
+  value, onChange, onPreview, variableGroups = CONTRACT_TEMPLATE_VARIABLE_GROUPS, assistant = true,
+}: Props) {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
@@ -167,7 +173,7 @@ export function RichContractEditor({ value, onChange, onPreview }: Props) {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="max-h-[60vh] w-72 overflow-y-auto">
-            {CONTRACT_TEMPLATE_VARIABLE_GROUPS.map((g, gi) => (
+            {variableGroups.map((g, gi) => (
               <div key={g.group}>
                 {gi > 0 && <DropdownMenuSeparator />}
                 <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -192,16 +198,16 @@ export function RichContractEditor({ value, onChange, onPreview }: Props) {
           <FileSignature className="mr-1 h-4 w-4" /> Assinaturas
         </ToolbarBtn>
 
-        <div className="mx-1 h-5 w-px bg-border" />
+        {assistant && <div className="mx-1 h-5 w-px bg-border" />}
 
-        <Button
+        {assistant && <Button
           type="button" size="sm" variant="ghost"
           className="h-8 px-2 font-medium text-primary-ink"
           title="Assistente de contratos (IA)"
           onClick={openAssistant}
         >
           <Sparkles className="mr-1 h-4 w-4" aria-hidden="true" /> Assistente
-        </Button>
+        </Button>}
 
         {onPreview && (
           <>

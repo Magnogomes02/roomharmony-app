@@ -414,8 +414,32 @@ export function ContractAddendumDialog({
     };
   }
 
+  /**
+   * Horários que o aditivo não mexeu, na data em que ele começa a valer. Lê do banco
+   * porque a grade do diálogo pode ser de antes da criação ou já ter mudado depois.
+   */
+  async function keptLinesOf(a: Addendum): Promise<string[]> {
+    const { data, error } = await supabase
+      .from("contract_schedules")
+      .select("room_id,weekday,start_time,end_time,valid_from,valid_until,addendum_id,ended_by_addendum_id")
+      .eq("contract_id", a.contract_id);
+    if (error) throw error;
+    const day = a.effective_date ?? a.effective_month;
+    const numberOf = (id: string | null) => addenda.find((x) => x.id === id)?.addendum_number ?? 0;
+    return (data ?? [])
+      .filter((s) => {
+        if (s.addendum_id === a.id || s.ended_by_addendum_id === a.id) return false;
+        if (numberOf(s.addendum_id) > a.addendum_number) return false;
+        if (s.valid_from && s.valid_from > day) return false;
+        // encerrado por um aditivo posterior: neste ainda estava mantido
+        return !s.valid_until || s.valid_until >= day || numberOf(s.ended_by_addendum_id) > a.addendum_number;
+      })
+      .sort((x, y) => x.weekday - y.weekday || x.start_time.localeCompare(y.start_time))
+      .map(lineOf);
+  }
+
   /** Dados do aditivo para o PDF e para o documento enviado à assinatura. */
-  function addendumPdfInput(a: Addendum): AddendumPdfData {
+  async function addendumPdfInput(a: Addendum): Promise<AddendumPdfData> {
     const pdfData = buildPdfData();
     if (!pdfData) throw new Error("Dados incompletos do contrato para gerar o PDF.");
     const isSchedule = a.kind === "turnos_salas";
@@ -430,6 +454,7 @@ export function ContractAddendumDialog({
         percent: a.percent == null ? null : Number(a.percent),
         kind: isSchedule ? "turnos_salas" : "reajuste",
         effective_date: a.effective_date,
+        kept_lines: isSchedule ? await keptLinesOf(a) : undefined,
         schedule_lines: isSchedule ? changes.included : undefined,
         changed_lines: isSchedule ? changes.changed : undefined,
         removed_lines: isSchedule ? changes.removed : undefined,
@@ -446,7 +471,7 @@ export function ContractAddendumDialog({
     a: Addendum, onFailure: "ask" | "warn",
   ): Promise<{ blob: Blob; fileName: string; signed: boolean } | null> {
     if (!contract) throw new Error("Contrato não carregado.");
-    const input = addendumPdfInput(a);
+    const input = await addendumPdfInput(a);
     const result = await requestCompanySignature(contract.id, a.id, await buildAddendumSnapshot(input));
     if (result.kind === "signed") return { blob: result.blob, fileName: result.fileName, signed: true };
     if (result.kind === "failed") {
@@ -1288,7 +1313,10 @@ export function ContractAddendumDialog({
 
     <SignatureRequestDialog
       target={sigTarget}
-      buildSnapshot={() => (sigAddendum ? buildAddendumSnapshot(addendumPdfInput(sigAddendum)) : Promise.reject(new Error("Aditivo não selecionado.")))}
+      buildSnapshot={async () => {
+        if (!sigAddendum) throw new Error("Aditivo não selecionado.");
+        return buildAddendumSnapshot(await addendumPdfInput(sigAddendum));
+      }}
       onOpenChange={(o) => { if (!o) setSigAddendum(null); }}
       onChanged={() => { if (contract) void loadAddenda(contract.id); onChanged(); }}
     />
