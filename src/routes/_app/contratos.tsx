@@ -6,6 +6,7 @@ import { buildContractSnapshot, generateContractPdf, type ContractPdfData } from
 import { downloadSignedDocument, requestCompanySignature, saveBlob } from "@/lib/companyDocument";
 import { SignatureRequestDialog } from "@/components/SignatureRequestDialog";
 import { ContractAddendumDialog } from "@/components/ContractAddendumDialog";
+import { ScheduleTimeline } from "@/components/ScheduleTimeline";
 import {
   formatDateOnlyBR,
   formatDateTimeBR,
@@ -42,12 +43,12 @@ import { toast } from "sonner";
 import { CONTRACT_STATUS_LABELS, labelOf } from "@/lib/labels";
 import {
   planContractBookings, commitGenerationPlan, WEEKDAY_LABELS,
-  convertContractPrebookings, syncContractPrebookings,
+  convertContractPrebookings, syncContractPrebookings, isScheduleOver,
   type ScheduleRow, type GenerationPlan,
 } from "@/lib/contractBookings";
 import {
   loadBusySlots, computeRowConflicts, suggestAlternatives,
-  TIMELINE_START_MIN, TIMELINE_END_MIN, tm, fromMin,
+  tm, fromMin,
   type BusySlot,
 } from "@/lib/scheduleConflicts";
 import { cn } from "@/lib/utils";
@@ -299,58 +300,6 @@ function monthLabel(referenceMonth: string) {
   return `${MONTHS_PT[idx] ?? "—"} de ${year}`;
 }
 
-function ScheduleTimeline({
-  weekday, roomId, startMin, endMin, busy, otherRows, hasConflict,
-}: {
-  weekday: number; roomId: string;
-  startMin: number; endMin: number;
-  busy: BusySlot[];
-  otherRows: ScheduleRow[];
-  hasConflict: boolean;
-}) {
-  const range = TIMELINE_END_MIN - TIMELINE_START_MIN;
-  const pct = (n: number) => `${((n - TIMELINE_START_MIN) / range) * 100}%`;
-  const width = (a: number, b: number) => `${Math.max(0, ((b - a) / range) * 100)}%`;
-  const blocks = busy
-    .filter((b) => b.weekday === weekday && b.room_id === roomId)
-    .map((b) => ({ start: b.start_min, end: b.end_min, label: b.label, kind: b.kind as string }));
-  for (const o of otherRows) {
-    if (o.weekday === weekday && o.room_id === roomId && o.start_time && o.end_time) {
-      blocks.push({
-        start: tm(o.start_time), end: tm(o.end_time),
-        label: "Outra linha deste contrato", kind: "interno",
-      });
-    }
-  }
-  const ticks = [6, 9, 12, 15, 18, 21];
-  return (
-    <div className="mt-2 space-y-1">
-      <div className="relative h-6 w-full overflow-hidden rounded bg-muted/40">
-        {blocks.map((b, i) => (
-          <div
-            key={i}
-            className="absolute top-0 h-full bg-muted-foreground/40"
-            style={{ left: pct(Math.max(b.start, TIMELINE_START_MIN)), width: width(Math.max(b.start, TIMELINE_START_MIN), Math.min(b.end, TIMELINE_END_MIN)) }}
-            title={`${b.label} (${fromMin(b.start)}–${fromMin(b.end)})`}
-          />
-        ))}
-        <div
-          className={cn(
-            "absolute top-0 h-full border-2",
-            hasConflict ? "border-destructive bg-destructive/40" : "border-primary bg-primary/40",
-          )}
-          style={{ left: pct(Math.max(startMin, TIMELINE_START_MIN)), width: width(Math.max(startMin, TIMELINE_START_MIN), Math.min(endMin, TIMELINE_END_MIN)) }}
-        />
-      </div>
-      <div className="relative h-4 w-full text-[11px] leading-4 text-muted-foreground">
-        {ticks.map((h) => (
-          <span key={h} className="absolute -translate-x-1/2" style={{ left: pct(h * 60) }}>{h}h</span>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function ContratosPage() {
   const { confirm: ask } = useConfirm();
   const { role, user } = useAuth();
@@ -445,7 +394,8 @@ function ContratosPage() {
     const enriched = ((c.data as Contract[]) ?? []).map((ct) => ({
       ...ct,
       professional: profs.find((pp) => pp.id === ct.professional_id),
-      schedules: schedList.filter((s) => s.contract_id === ct.id),
+      // horários que um aditivo já encerrou são só histórico
+      schedules: schedList.filter((s) => s.contract_id === ct.id && !isScheduleOver(s)),
     }));
     setContracts(enriched);
     // Se a tabela de aditivos ainda não existir, a lista segue sem os selos de reajuste.
@@ -493,6 +443,9 @@ function ContratosPage() {
       .finally(() => { if (!cancelled) setLoadingBusy(false); });
     return () => { cancelled = true; };
   }, [open, editing?.id]);
+
+  // o aditivo também usa os turnos da clínica, sem passar pelo formulário de contrato
+  useEffect(() => { loadShiftDefaults().then(setShiftDefs).catch(() => {}); }, []);
 
   // Load shift defaults whenever the dialog opens
   useEffect(() => {
@@ -563,7 +516,8 @@ function ContratosPage() {
     });
 
 
-    setSchedules((c.schedules ?? []).map((s) => {
+    // os que têm término marcado por aditivo não são editados aqui (persistSchedules os preserva)
+    setSchedules((c.schedules ?? []).filter((s) => !s.valid_until).map((s) => {
       const start = s.start_time.slice(0, 5);
       const end = s.end_time.slice(0, 5);
       const shift = detectShift(start, end, shiftDefs);
@@ -991,7 +945,10 @@ function ContratosPage() {
   }
 
   async function persistSchedules(contractId: string) {
-    await supabase.from("contract_schedules").delete().eq("contract_id", contractId);
+    // preserva os horários encerrados por aditivo; sem conferir o erro, a grade seria duplicada
+    const { error: delErr } = await supabase
+      .from("contract_schedules").delete().eq("contract_id", contractId).is("valid_until", null);
+    if (delErr) throw delErr;
     if (schedules.length === 0) return;
     const rows = schedules.map((s) => ({
       contract_id: contractId,
@@ -1369,7 +1326,7 @@ function ContratosPage() {
     const parts: string[] = [];
     for (const [roomId, rows] of byRoom) {
       const room = roomMap.get(roomId)?.name ?? "Sala";
-      const days = rows.map((r) => WEEKDAY_LABELS[r.weekday]).join("/");
+      const days = [...new Set(rows.map((r) => WEEKDAY_LABELS[r.weekday]))].join("/");
       parts.push(`${room} (${days})`);
     }
     return parts.join(" • ");
@@ -1381,7 +1338,8 @@ function ContratosPage() {
       const room = roomMap.get(s.room_id)?.name ?? "Sala";
       const day = WEEKDAY_LABELS[s.weekday];
       const from = s.valid_from ? ` (a partir de ${formatDateOnlyBR(s.valid_from)})` : "";
-      return `${day} - ${s.start_time.slice(0, 5)} às ${s.end_time.slice(0, 5)} - ${room}${from}`;
+      const until = s.valid_until ? ` (até ${formatDateOnlyBR(s.valid_until)})` : "";
+      return `${day} - ${s.start_time.slice(0, 5)} às ${s.end_time.slice(0, 5)} - ${room}${from}${until}`;
     }).join("\n");
   }
 
@@ -1889,9 +1847,10 @@ function ContratosPage() {
               <div role="note" className="flex items-start gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
                 <TrendingUp className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <p>
-                  <strong>Contrato ativo.</strong> Para mudar o valor mensal ou incluir horários e salas, use o
+                  <strong>Contrato ativo.</strong> Para mudar o valor mensal, os horários ou as salas, use o
                   <strong> aditivo</strong> (ícone de gráfico na lista de contratos): ele registra a alteração,
-                  atualiza os recebíveis e gera o documento. Editar aqui muda o contrato sem deixar esse registro.
+                  atualiza a agenda e os recebíveis e gera o documento. Editar aqui não deixa esse registro, e tirar um
+                  horário da grade não cancela as reservas já criadas.
                 </p>
               </div>
             )}
@@ -2628,7 +2587,7 @@ function ContratosPage() {
         onChanged={() => { void load(); }}
       />
 
-      {/* Aditivo de reajuste */}
+      {/* Aditivo: horários, salas e valor */}
       <ContractAddendumDialog
         contract={addendumLive && addendumLive.professional ? {
           id: addendumLive.id,

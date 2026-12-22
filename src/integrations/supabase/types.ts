@@ -451,7 +451,9 @@ export type Database = {
           id: string
           room_id: string
           start_time: string
+          ended_by_addendum_id: string | null
           valid_from: string | null
+          valid_until: string | null
           weekday: number
         }
         ComputedFields: never
@@ -463,7 +465,9 @@ export type Database = {
           id?: string
           room_id: string
           start_time: string
+          ended_by_addendum_id?: string | null
           valid_from?: string | null
+          valid_until?: string | null
           weekday: number
         }
         Update: {
@@ -474,7 +478,9 @@ export type Database = {
           id?: string
           room_id?: string
           start_time?: string
+          ended_by_addendum_id?: string | null
           valid_from?: string | null
+          valid_until?: string | null
           weekday?: number
         }
         Relationships: [
@@ -1644,6 +1650,27 @@ export type Database = {
           _effective_month: string
           _new_value: number
           _notes?: string
+        }
+        Returns: Json
+      }
+      apply_contract_schedule_change: {
+        Args: {
+          _add?: Json
+          _contract_id: string
+          _effective_date: string
+          _end?: string[]
+          _new_value?: number
+          _notes?: string
+        }
+        Returns: Json
+      }
+      preview_contract_schedule_change: {
+        Args: {
+          _add?: Json
+          _contract_id: string
+          _effective_date: string
+          _end?: string[]
+          _new_value?: number
         }
         Returns: Json
       }

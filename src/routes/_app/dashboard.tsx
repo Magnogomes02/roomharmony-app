@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { isScheduleOver } from "@/lib/contractBookings";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -70,7 +71,7 @@ function DashboardPage() {
         supabase.from("audit_logs").select("id, action, entity_type, created_at, metadata").order("created_at", { ascending: false }).limit(5),
         supabase.from("contracts").select("id,professional_id,end_date,status,renewal_decision").eq("status", "ativo").not("end_date", "is", null),
         supabase.from("professionals").select("id,full_name"),
-        supabase.from("contract_schedules").select("contract_id,room_id"),
+        supabase.from("contract_schedules").select("*"),
         supabase.from("rooms").select("id,name"),
       ]);
 
@@ -118,7 +119,8 @@ function DashboardPage() {
         ((allRooms.data ?? []) as { id: string; name: string }[]).map((r) => [r.id, r.name]),
       );
       const schedulesByContract = new Map<string, Set<string>>();
-      for (const s of (allSchedules.data ?? []) as { contract_id: string; room_id: string }[]) {
+      for (const s of (allSchedules.data ?? []) as { contract_id: string; room_id: string; valid_from: string | null; valid_until: string | null }[]) {
+        if (isScheduleOver(s)) continue;
         const set = schedulesByContract.get(s.contract_id) ?? new Set<string>();
         set.add(s.room_id);
         schedulesByContract.set(s.contract_id, set);

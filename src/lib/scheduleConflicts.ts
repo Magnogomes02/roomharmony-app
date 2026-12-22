@@ -1,6 +1,7 @@
 import { addDays } from "date-fns";
 import { supabase } from "@/integrations/supabase/client";
-import type { ScheduleRow } from "@/lib/contractBookings";
+import { isScheduleOver, type ScheduleRow } from "@/lib/contractBookings";
+import { formatDateOnlyBR } from "@/lib/dateOnly";
 
 export interface BusySlot {
   weekday: number;
@@ -40,6 +41,8 @@ export const fromMin = (n: number) => {
  */
 export async function loadBusySlots(opts: {
   excludeContractId: string | null;
+  /** Ignora horários encerrados antes deste dia (YYYY-MM-DD; padrão: hoje). */
+  from?: string;
 }): Promise<BusySlot[]> {
   const profsRes = await supabase.from("professionals").select("id,full_name");
   const profMap = new Map(((profsRes.data as Array<{ id: string; full_name: string }>) ?? []).map((p) => [p.id, p.full_name]));
@@ -54,11 +57,12 @@ export async function loadBusySlots(opts: {
 
   let extSchedules: Array<{
     contract_id: string; room_id: string; weekday: number; start_time: string; end_time: string;
+    valid_from: string | null; valid_until?: string | null;
   }> = [];
   if (activeIds.length > 0) {
     const r = await supabase
       .from("contract_schedules")
-      .select("contract_id,room_id,weekday,start_time,end_time")
+      .select("*")
       .in("contract_id", activeIds);
     extSchedules = (r.data as typeof extSchedules) ?? [];
   }
@@ -79,6 +83,7 @@ export async function loadBusySlots(opts: {
   const busy: BusySlot[] = [];
 
   for (const s of extSchedules) {
+    if (isScheduleOver(s, opts.from)) continue;
     const profId = profByContract.get(s.contract_id);
     const profName = profId ? profMap.get(profId) ?? "Profissional" : "Profissional";
     busy.push({
@@ -86,7 +91,7 @@ export async function loadBusySlots(opts: {
       room_id: s.room_id,
       start_min: tm(s.start_time.slice(0, 5)),
       end_min: tm(s.end_time.slice(0, 5)),
-      label: `${profName} (contrato)`,
+      label: `${profName} (contrato${s.valid_until ? `, até ${formatDateOnlyBR(s.valid_until)}` : ""})`,
       kind: "contrato",
     });
   }

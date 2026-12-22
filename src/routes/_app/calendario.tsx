@@ -60,6 +60,8 @@ interface ContractSchedule {
   weekday: number;
   start_time: string;
   end_time: string;
+  valid_from: string | null;
+  valid_until: string | null;
 }
 interface Contract {
   id: string;
@@ -451,7 +453,7 @@ function CalendarioPage() {
         .eq("status", "ativo");
       const { data: schedules } = await supabase
         .from("contract_schedules")
-        .select("id,contract_id,room_id,weekday,start_time,end_time");
+        .select("*");
 
       const contractMap = new Map((contracts as Contract[] ?? []).map((c) => [c.id, c]));
       const schedList = (schedules as ContractSchedule[] ?? []).filter((s) => contractMap.has(s.contract_id));
@@ -470,6 +472,9 @@ function CalendarioPage() {
           const cEnd = c.end_date ? parseISO(c.end_date) : null;
           if (d < startOfDay(cStart)) continue;
           if (cEnd && d > startOfDay(cEnd)) continue;
+          // vigência do horário (incluído ou encerrado por aditivo)
+          if (s.valid_from && d < startOfDay(parseISO(s.valid_from))) continue;
+          if (s.valid_until && d > startOfDay(parseISO(s.valid_until))) continue;
 
           const start = fromTimeStr(d, s.start_time.slice(0, 5));
           const end = fromTimeStr(d, s.end_time.slice(0, 5));

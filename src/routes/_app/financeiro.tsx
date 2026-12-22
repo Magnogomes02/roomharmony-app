@@ -18,6 +18,7 @@ import {
   History,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { isScheduleOver } from "@/lib/contractBookings";
 import { useAuth } from "@/hooks/useAuth";
 import { MonthNavigator } from "@/components/period/MonthNavigator";
 import { Button } from "@/components/ui/button";
@@ -945,10 +946,12 @@ function FinanceiroPage() {
       if (selectedContract.room_id) ids.add(selectedContract.room_id);
       const { data } = await supabase
         .from("contract_schedules")
-        .select("room_id")
+        .select("*")
         .eq("contract_id", selectedContract.id);
-      for (const s of (data ?? []) as { room_id: string | null }[]) {
-        if (s.room_id) ids.add(s.room_id);
+      // só as salas que o contrato ainda usa no mês do recebível
+      const firstDay = `${newForm.year}-${String(newForm.month + 1).padStart(2, "0")}-01`;
+      for (const s of (data ?? []) as { room_id: string | null; valid_from: string | null; valid_until: string | null }[]) {
+        if (s.room_id && !isScheduleOver(s, firstDay)) ids.add(s.room_id);
       }
       setNewRoomIds(Array.from(ids));
     })();

@@ -694,6 +694,18 @@ export interface AddendumPdfData {
     effective_date?: string | null;
     /** Aditivo de horários: uma linha por horário incluído. */
     schedule_lines?: string[];
+    /** Aditivo de horários: uma linha por horário alterado (como era e como fica). */
+    changed_lines?: string[];
+    /** Aditivo de horários: uma linha por horário removido. */
+    removed_lines?: string[];
+  };
+}
+
+function scheduleSections(a: AddendumPdfData["addendum"]) {
+  return {
+    included: !!a.schedule_lines?.length,
+    changed: !!a.changed_lines?.length,
+    removed: !!a.removed_lines?.length,
   };
 }
 
@@ -711,6 +723,8 @@ function addendumRenderData(a: AddendumPdfData["addendum"]): ContractTemplateRen
     ADITIVO_VIGENCIA: monthLabel,
     ADITIVO_DATA_VIGENCIA: a.effective_date ? formatDateOnlyBR(a.effective_date) : monthLabel,
     ADITIVO_HORARIOS: (a.schedule_lines ?? []).join("\n"),
+    ADITIVO_HORARIOS_ALTERADOS: (a.changed_lines ?? []).join("\n"),
+    ADITIVO_HORARIOS_REMOVIDOS: (a.removed_lines ?? []).join("\n"),
   };
 }
 
@@ -724,7 +738,7 @@ export async function generateAddendumPdf(input: AddendumPdfData): Promise<{ blo
   const sig = settings.signature_settings ?? DEFAULT_SIGNATURE_SETTINGS;
   const valueChanged = Math.abs(input.addendum.new_value - input.addendum.previous_value) >= 0.005;
   const template = input.addendum.kind === "turnos_salas"
-    ? getScheduleAddendumTemplate(valueChanged)
+    ? getScheduleAddendumTemplate(valueChanged, scheduleSections(input.addendum))
     : getInitialAddendumTemplate();
 
   const data = { ...buildRenderData(input.contract, branding), ...addendumRenderData(input.addendum) };
@@ -819,7 +833,7 @@ export async function buildAddendumSnapshot(input: AddendumPdfData): Promise<Sig
   const settings = await loadContractTemplatesSettings();
   const valueChanged = Math.abs(input.addendum.new_value - input.addendum.previous_value) >= 0.005;
   const template = input.addendum.kind === "turnos_salas"
-    ? getScheduleAddendumTemplate(valueChanged)
+    ? getScheduleAddendumTemplate(valueChanged, scheduleSections(input.addendum))
     : getInitialAddendumTemplate();
   const data = { ...buildRenderData(input.contract, branding), ...addendumRenderData(input.addendum) };
   return {

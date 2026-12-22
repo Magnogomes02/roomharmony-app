@@ -1,5 +1,6 @@
 import { addDays, parseISO, startOfDay } from "date-fns";
 import { supabase } from "@/integrations/supabase/client";
+import { toDateOnlyString } from "@/lib/dateOnly";
 
 export interface ScheduleRow {
   id?: string;
@@ -9,8 +10,19 @@ export interface ScheduleRow {
   end_time: string;   // HH:mm
   /** Primeiro dia em que o horário vale (horários incluídos por aditivo). Vazio = desde o início do contrato. */
   valid_from?: string | null;
+  /** Último dia em que o horário vale (encerrado por aditivo). Vazio = sem término. */
+  valid_until?: string | null;
   /** Aditivo que incluiu o horário, quando houver. */
   addendum_id?: string | null;
+}
+
+/** O horário já não vale em `day` nem depois (YYYY-MM-DD; padrão: hoje). */
+export function isScheduleOver(
+  s: Pick<ScheduleRow, "valid_from" | "valid_until">,
+  day: string = toDateOnlyString(new Date()),
+): boolean {
+  if (!s.valid_until) return false;
+  return s.valid_until < day || (!!s.valid_from && s.valid_until < s.valid_from);
 }
 
 export interface ContractGenInput {
@@ -86,6 +98,7 @@ export async function planContractBookings(input: ContractGenInput): Promise<Gen
     for (const s of input.schedules) {
       if (s.weekday !== weekday) continue;
       if (s.valid_from && d < startOfDay(parseISO(s.valid_from))) continue;
+      if (s.valid_until && d > startOfDay(parseISO(s.valid_until))) continue;
       occurrences.push({
         schedule: s,
         start: fromTimeStr(d, s.start_time.slice(0, 5)),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, FileDown, PenLine, Plus, RefreshCw, Trash2, TrendingUp } from "lucide-react";
+import { AlertTriangle, FileDown, PenLine, Plus, RefreshCw, TrendingUp, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json, Tables } from "@/integrations/supabase/types";
@@ -19,6 +19,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { useConfirm } from "@/components/ConfirmDialog";
+import { ScheduleTimeline } from "@/components/ScheduleTimeline";
 import { SignatureRequestDialog, type SignatureTarget } from "@/components/SignatureRequestDialog";
 import {
   buildAddendumSnapshot, generateAddendumPdf, type AddendumPdfData, type ContractPdfData,
@@ -26,15 +27,17 @@ import {
 import { downloadFromUrl, downloadSignedDocument, requestCompanySignature, saveBlob } from "@/lib/companyDocument";
 import {
   commitGenerationPlan, planContractBookings, syncContractPrebookings, WEEKDAY_LABELS,
-  type GenerationPlan, type ScheduleRow,
+  type ScheduleRow,
 } from "@/lib/contractBookings";
-import { computeRowConflicts, loadBusySlots, type BusySlot } from "@/lib/scheduleConflicts";
-import { SHIFT_LABELS, type ShiftDefaults, type ShiftKey } from "@/lib/shifts";
+import {
+  computeRowConflicts, fromMin, loadBusySlots, suggestAlternatives, tm, type BusySlot,
+} from "@/lib/scheduleConflicts";
+import { SHIFT_LABELS, detectShift, type ShiftDefaults, type ShiftKey } from "@/lib/shifts";
 import { formatDateOnlyBR, parseDateOnlyLocal, toDateOnlyString } from "@/lib/dateOnly";
+import { cn } from "@/lib/utils";
 
 type Addendum = Tables<"contract_addenda">;
-type AddendumKind = "reajuste" | "turnos_salas";
-type DialogTab = AddendumKind | "historico";
+type DialogTab = "alterar" | "historico";
 
 export interface AddendumContract {
   id: string;
@@ -47,15 +50,35 @@ export interface AddendumContract {
 
 interface RoomOption { id: string; name: string; active: boolean }
 
-interface ChangedRow { room_id: string; weekday: number; start_time: string; end_time: string }
+interface SlotData { room_id: string; weekday: number; start_time: string; end_time: string }
 
-interface NewRow {
+/** Item gravado no aditivo. Aditivos antigos, só de inclusão, não têm "op". */
+interface ChangedRow extends SlotData {
+  op?: "incluir" | "alterar" | "remover";
+  previous?: SlotData;
+}
+
+/** Linha da grade em edição. */
+interface EditRow extends SlotData {
   key: string;
-  weekday: number;
-  room_id: string;
-  start_time: string;
-  end_time: string;
+  /** Horário atual do contrato; null quando a linha foi incluída agora. */
+  original: (SlotData & { id: string }) | null;
+  removed: boolean;
   shift: ShiftKey | "custom";
+}
+
+/** Resposta da prévia e da criação (mesma rotina no banco). */
+interface ChangeResult {
+  addendum_number: number;
+  applied_now: boolean;
+  value_changed: boolean;
+  receivables_updated: number;
+  receivables_kept: number;
+  bookings_created: number;
+  bookings_adjusted: number;
+  bookings_cancelled: number;
+  bookings_kept: Array<{ room_id: string; start_at: string; end_at: string }>;
+  conflicts: Array<{ room_id: string; start_at: string; end_at: string; with: string }>;
 }
 
 interface Props {
@@ -63,9 +86,9 @@ interface Props {
   contract: AddendumContract | null;
   /** Telefone do profissional, para o botão de WhatsApp da assinatura. */
   professionalPhone?: string | null;
-  /** Mês de vigência sugerido para o reajuste (YYYY-MM-01), por exemplo o primeiro mês da renovação. */
+  /** Mês de vigência sugerido (YYYY-MM-01), por exemplo o primeiro mês da renovação. */
   initialMonth?: string | null;
-  /** Horários que o contrato já tem (para detectar sobreposição com os novos). */
+  /** Grade atual do contrato, ponto de partida da edição. */
   existingSchedules: ScheduleRow[];
   rooms: RoomOption[];
   shiftDefaults: ShiftDefaults;
@@ -90,26 +113,12 @@ function monthLabel(firstOfMonth: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-function firstOfMonthString(date: Date): string {
-  return toDateOnlyString(new Date(date.getFullYear(), date.getMonth(), 1));
-}
-
-/** Do mês atual até o primeiro mês da renovação (ou 12 meses, sem data fim). */
-function monthOptions(endDate: string | null): string[] {
-  const now = new Date();
-  const first = new Date(now.getFullYear(), now.getMonth(), 1);
-  let last: Date;
-  if (endDate) {
-    const end = parseDateOnlyLocal(endDate);
-    last = new Date(end.getFullYear(), end.getMonth() + 1, 1);
-  } else {
-    last = new Date(first.getFullYear(), first.getMonth() + 12, 1);
-  }
-  const out: string[] = [];
-  for (let d = first; d <= last && out.length < 36; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
-    out.push(firstOfMonthString(d));
-  }
-  return out;
+/** Último dia aceito para um reajuste: o fim do primeiro mês da renovação. */
+function lastValueDate(endDate: string | null): string | null {
+  if (!endDate) return null;
+  const end = parseDateOnlyLocal(endDate);
+  const renewal = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1);
+  return toDateOnlyString(new Date(renewal.getFullYear(), renewal.getMonth() + 1, 0));
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -124,8 +133,12 @@ function formatClock(d: Date): string {
   return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 }
 
-/** Semana começando na segunda-feira (0 = domingo vai para o fim). */
-const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+function isRowChanged(r: EditRow): boolean {
+  const o = r.original;
+  return !!o && !r.removed && (
+    o.weekday !== r.weekday || o.room_id !== r.room_id || o.start_time !== r.start_time || o.end_time !== r.end_time
+  );
+}
 
 function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -139,14 +152,34 @@ function asChangedRows(v: Json | null): ChangedRow[] {
 
 const hhmm = (t: string) => t.slice(0, 5);
 
+/** Datas afetadas, com as primeiras à vista. */
+function SlotList({ items, roomName }: {
+  items: Array<{ room_id: string; start_at: string; end_at: string; with?: string }>;
+  roomName: (id: string) => string;
+}) {
+  return (
+    <ul className="mt-1 space-y-0.5 text-xs tabular-nums text-muted-foreground">
+      {items.slice(0, 6).map((b, i) => {
+        const start = new Date(b.start_at);
+        return (
+          <li key={i}>
+            {formatDay(start)} ({WEEKDAY_LABELS[start.getDay()]}) · {roomName(b.room_id)} · {formatClock(start)}–{formatClock(new Date(b.end_at))}
+            {b.with ? ` · ${b.with}` : ""}
+          </li>
+        );
+      })}
+      {items.length > 6 && <li>e mais {items.length - 6}</li>}
+    </ul>
+  );
+}
+
 export function ContractAddendumDialog({
   contract, professionalPhone, initialMonth, existingSchedules, rooms, shiftDefaults, buildPdfData, onOpenChange, onChanged,
 }: Props) {
   const { confirm, prompt } = useConfirm();
-  const [tab, setTab] = useState<DialogTab>("reajuste");
+  const [tab, setTab] = useState<DialogTab>("alterar");
   const [addenda, setAddenda] = useState<Addendum[]>([]);
   const [loading, setLoading] = useState(false);
-  const [month, setMonth] = useState("");
   const [percent, setPercent] = useState("");
   const [value, setValue] = useState("");
   const [notes, setNotes] = useState("");
@@ -154,21 +187,21 @@ export function ContractAddendumDialog({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [sigAddendum, setSigAddendum] = useState<Addendum | null>(null);
 
-  // inclusão de horários
+  // grade e prévia
   const [effDate, setEffDate] = useState("");
-  const [rows, setRows] = useState<NewRow[]>([]);
+  const [rows, setRows] = useState<EditRow[]>([]);
   const [busySlots, setBusySlots] = useState<BusySlot[]>([]);
-  const [plan, setPlan] = useState<GenerationPlan | null>(null);
+  const [busyState, setBusyState] = useState<"loading" | "ok" | "error">("loading");
+  const [plan, setPlan] = useState<ChangeResult | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
   const [planLoading, setPlanLoading] = useState(false);
 
   const open = !!contract;
   const current = contract ? Number(contract.monthly_value) : 0;
-  const months = useMemo(() => monthOptions(contract?.end_date ?? null), [contract?.end_date]);
   const roomMap = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms]);
   const activeRooms = useMemo(() => rooms.filter((r) => r.active), [rooms]);
   const todayStr = toDateOnlyString(new Date());
-  const pending = addenda.find((a) => a.kind === "reajuste" && a.status !== "cancelado" && !a.applied_to_contract) ?? null;
-  const anyPendingValue = addenda.some((a) => a.status !== "cancelado" && !a.applied_to_contract);
+  const pendingValue = addenda.find((a) => a.status !== "cancelado" && !a.applied_to_contract) ?? null;
 
   const loadAddenda = useCallback(async (contractId: string) => {
     setLoading(true);
@@ -182,10 +215,29 @@ export function ContractAddendumDialog({
     setLoading(false);
   }, []);
 
-  function newRow(): NewRow {
+  /** Grade atual (sem o que outro aditivo já encerrou), pronta para editar. */
+  function currentRows(): EditRow[] {
+    return existingSchedules
+      .filter((x): x is ScheduleRow & { id: string } => !!x.id && !x.valid_until)
+      .map((x) => {
+        const slot = { room_id: x.room_id, weekday: x.weekday, start_time: hhmm(x.start_time), end_time: hhmm(x.end_time) };
+        return {
+          ...slot,
+          key: x.id,
+          original: { ...slot, id: x.id },
+          removed: false,
+          shift: detectShift(slot.start_time, slot.end_time, shiftDefaults) ?? ("custom" as const),
+        };
+      })
+      .sort((a, b) => ((a.weekday + 6) % 7) - ((b.weekday + 6) % 7) || a.start_time.localeCompare(b.start_time));
+  }
+
+  function newRow(): EditRow {
     const range = shiftDefaults.manha;
     return {
       key: crypto.randomUUID(),
+      original: null,
+      removed: false,
       weekday: 1,
       room_id: activeRooms[0]?.id ?? "",
       start_time: range.start,
@@ -196,32 +248,38 @@ export function ContractAddendumDialog({
 
   useEffect(() => {
     if (!contract) return;
-    setTab("reajuste");
+    setTab("alterar");
     setPercent("");
     setValue("");
     setNotes("");
     setAddenda([]);
-    setPlan(null);
-    setRows([]);
-    setEffDate(todayStr);
-    const options = monthOptions(contract.end_date);
-    const wanted = initialMonth && options.includes(initialMonth) ? initialMonth : options[0] ?? "";
-    setMonth(wanted);
+    const floor = contract.start_date > todayStr ? contract.start_date : todayStr;
+    setEffDate(initialMonth && initialMonth > floor ? initialMonth : floor);
     void loadAddenda(contract.id);
     // reinicia somente quando o contrato (ou o mês sugerido) muda
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contract?.id, initialMonth]);
 
-  // Ao abrir "turnos e salas": a lista começa vazia (o gestor adiciona de propósito) e as ocupações são carregadas para detectar conflitos.
+  // A grade recomeça do contrato ao abrir e depois que um aditivo a altera.
+  const gridKey = existingSchedules.map((x) => `${x.id}:${x.valid_until ?? ""}`).sort().join("|");
   useEffect(() => {
-    if (!contract || tab !== "turnos_salas") return;
+    setRows(contract ? currentRows() : []);
+    setPlan(null);
+    setPlanError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contract?.id, initialMonth, gridKey]);
+
+  // Ocupação das salas na data escolhida: um horário que outro contrato libera antes dela aparece livre.
+  useEffect(() => {
+    if (!contract || !effDate) return;
     let cancelled = false;
-    loadBusySlots({ excludeContractId: contract.id })
-      .then((b) => { if (!cancelled) setBusySlots(b); })
-      .catch(() => { if (!cancelled) setBusySlots([]); });
+    setBusyState("loading");
+    loadBusySlots({ excludeContractId: contract.id, from: effDate })
+      .then((b) => { if (!cancelled) { setBusySlots(b); setBusyState("ok"); } })
+      .catch(() => { if (!cancelled) { setBusySlots([]); setBusyState("error"); } });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, contract?.id]);
+  }, [contract?.id, effDate]);
 
   function onPercentChange(v: string) {
     setPercent(v);
@@ -243,97 +301,81 @@ export function ContractAddendumDialog({
   const valueChanged = validValue && Math.abs(diff) >= 0.005;
   const pctShown = validValue && current > 0 ? (newValue / current - 1) * 100 : null;
 
-  // ---------- inclusão de horários: validação e conflitos ----------
-  const existing = useMemo<ScheduleRow[]>(
-    () => existingSchedules.map((s) => ({ ...s, start_time: hhmm(s.start_time), end_time: hhmm(s.end_time) })),
-    [existingSchedules],
+  // ---------- grade: o que mudou, validação e conflitos ----------
+  const keptRows = useMemo(() => rows.filter((r) => !r.removed), [rows]);
+  const changedRows = rows.filter(isRowChanged);
+  const addedRows = rows.filter((r) => !r.original);
+  const removedRows = rows.filter((r) => r.removed);
+  const scheduleChanged = changedRows.length + addedRows.length + removedRows.length > 0;
+
+  const conflictsByKey = useMemo(
+    () => new Map(keptRows.map((r, i) => [r.key, computeRowConflicts(r, i, keptRows, busySlots)])),
+    [keptRows, busySlots],
   );
-  const asScheduleRows = useMemo<ScheduleRow[]>(
-    () => rows.map((r) => ({ weekday: r.weekday, room_id: r.room_id, start_time: r.start_time, end_time: r.end_time, valid_from: effDate })),
-    [rows, effDate],
-  );
-  const rowConflicts = useMemo(() => {
-    const all = [...existing, ...asScheduleRows];
-    return asScheduleRows.map((row, i) => computeRowConflicts(row, existing.length + i, all, busySlots));
-  }, [existing, asScheduleRows, busySlots]);
-  const hasInternalConflict = rowConflicts.some((list) => list.some((c) => c.kind === "interno"));
-  const rowsComplete = rows.length > 0 && rows.every((r) => r.room_id && r.start_time && r.end_time && r.end_time > r.start_time);
-  const dateValid = !!effDate && effDate >= todayStr && (!contract?.end_date || effDate <= contract.end_date);
-  const scheduleReady = rowsComplete && dateValid && !hasInternalConflict;
-  const rowsKey = JSON.stringify(asScheduleRows);
+  const hasInternalConflict = keptRows.some((r) => conflictsByKey.get(r.key)?.some((c) => c.kind === "interno"));
+  const rowsComplete = keptRows.every((r) => r.room_id && r.start_time && r.end_time && r.end_time > r.start_time);
+
+  const minDate = contract && contract.start_date > todayStr ? contract.start_date : todayStr;
+  // o reajuste pode começar no primeiro mês da renovação; a grade só muda dentro do contrato
+  const maxDate = scheduleChanged ? contract?.end_date ?? null : lastValueDate(contract?.end_date ?? null);
+  const dateValid = !!effDate && effDate >= minDate && (!maxDate || effDate <= maxDate);
   const valueInvalid = value.trim() !== "" && !validValue;
+  const scheduleReady = scheduleChanged && keptRows.length > 0 && rowsComplete && dateValid && !hasInternalConflict;
 
-  // Resumo da prévia: período, ritmo semanal e primeiras datas (tudo derivado de plan.toCreate).
-  const planSummary = useMemo(() => {
-    if (!plan || plan.toCreate.length === 0) return null;
-    const items = plan.toCreate
-      .map((b) => ({ ...b, start: new Date(b.start_at), end: new Date(b.end_at) }))
-      .sort((a, b) => a.start.getTime() - b.start.getTime());
-    const conflictKeys = new Set(plan.conflicts.map((c) => `${c.schedule.room_id}|${c.start.toISOString()}`));
-    const slots = new Set(items.map((b) => `${b.weekday}|${b.room_id}|${formatClock(b.start)}`));
-    const weekdays = WEEKDAY_ORDER.filter((w) => items.some((b) => b.weekday === w));
-    return {
-      items,
-      conflictKeys,
-      first: items[0].start,
-      last: items[items.length - 1].start,
-      perWeek: slots.size,
-      weekdays,
-    };
-  }, [plan]);
-
-  /** Impacto no valor mensal, em uma frase, para a prévia e para a confirmação. */
-  const effectiveMonthText = dateValid ? monthLabel(`${effDate.slice(0, 7)}-01`).toLowerCase() : "";
-  const valueChangeText = valueChanged
-    ? `${brl(current)} → ${brl(newValue)} (${diff > 0 ? "+" : "−"}${brl(Math.abs(diff))} por mês${
-      pctShown != null ? `, ${diff > 0 ? "+" : "−"}${Math.abs(pctShown).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%` : ""
-    }), a partir de ${effectiveMonthText}`
-    : "";
+  const effectiveMonth = effDate ? `${effDate.slice(0, 7)}-01` : "";
+  const effectiveMonthText = dateValid ? monthLabel(effectiveMonth).toLowerCase() : "";
 
   const dateError: string | null = !effDate
     ? "Escolha a data de vigência."
     : dateValid
       ? null
-      : contract?.end_date
-        ? `A data de vigência deve estar entre hoje e ${formatDateOnlyBR(contract.end_date)}.`
-        : "A data de vigência não pode ser anterior a hoje.";
+      : maxDate
+        ? `A data deve estar entre ${formatDateOnlyBR(minDate)} e ${formatDateOnlyBR(maxDate)}.`
+        : `A data não pode ser anterior a ${formatDateOnlyBR(minDate)}.`;
 
   // Motivo pelo qual o botão de criar está desabilitado (mostrado ao lado dele).
   const disabledReason: string | null =
-    rows.length === 0 ? "Adicione ao menos um horário."
-    : !rowsComplete ? "Complete sala, turno e horário (o fim depois do início) em todas as linhas."
-    : dateError ? dateError
-    : hasInternalConflict ? "Há horários sobrepostos neste contrato. Ajuste-os para continuar."
+    keptRows.length === 0 && rows.length > 0 ? "O contrato precisa de ao menos um horário. Para encerrar tudo, cancele o contrato."
+    : !rowsComplete ? "Complete sala e horário (o fim depois do início) em todas as linhas."
+    : scheduleChanged && hasInternalConflict ? "Há horários sobrepostos neste contrato. Ajuste-os para continuar."
     : valueInvalid ? "Corrija o novo valor mensal."
-    : planLoading ? "Calculando as reservas…"
+    : !scheduleChanged && !valueChanged ? "Altere um horário ou o valor mensal para criar o aditivo."
+    : dateError ? dateError
+    : scheduleChanged && planLoading ? "Calculando o efeito na agenda…"
+    : scheduleChanged && planError ? planError
     : null;
 
-  // Prévia das reservas (e dos conflitos) antes de criar o aditivo.
+  const changeArgs = scheduleReady && contract ? {
+    _contract_id: contract.id,
+    _effective_date: effDate,
+    _add: [...changedRows, ...addedRows].map((r) => ({
+      room_id: r.room_id, weekday: r.weekday, start_time: r.start_time, end_time: r.end_time,
+      ...(r.original ? { replaces: r.original.id } : {}),
+    })) as unknown as Json,
+    _end: removedRows.flatMap((r) => (r.original ? [r.original.id] : [])),
+    _new_value: valueChanged ? Number(newValue.toFixed(2)) : undefined,
+  } : null;
+  const changeKey = changeArgs ? JSON.stringify(changeArgs) : "";
+
+  // Prévia: o banco executa a mesma rotina da criação e desfaz tudo no fim.
   useEffect(() => {
-    if (!contract || tab !== "turnos_salas" || !scheduleReady) { setPlan(null); return; }
+    setPlan(null);
+    setPlanError(null);
+    if (!changeArgs || tab !== "alterar") { setPlanLoading(false); return; }
     let cancelled = false;
     setPlanLoading(true);
     const t = setTimeout(async () => {
-      try {
-        const p = await planContractBookings({
-          contract_id: contract.id,
-          professional_id: contract.professional_id,
-          start_date: effDate,
-          end_date: contract.end_date,
-          schedules: asScheduleRows,
-        });
-        if (!cancelled) setPlan(p);
-      } catch {
-        if (!cancelled) setPlan(null);
-      } finally {
-        if (!cancelled) setPlanLoading(false);
-      }
-    }, 400);
+      const { data, error } = await supabase.rpc("preview_contract_schedule_change", changeArgs);
+      if (cancelled) return;
+      if (error) setPlanError(error.message);
+      else setPlan(data as unknown as ChangeResult);
+      setPlanLoading(false);
+    }, 500);
     return () => { cancelled = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, contract?.id, effDate, scheduleReady, rowsKey]);
+  }, [changeKey, tab]);
 
-  function updateRow(key: string, patch: Partial<NewRow>) {
+  function updateRow(key: string, patch: Partial<EditRow>) {
     setRows((list) => list.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   }
 
@@ -343,9 +385,33 @@ export function ContractAddendumDialog({
     updateRow(key, { shift, start_time: range.start, end_time: range.end });
   }
 
-  function lineOf(r: ChangedRow) {
+  function removeRow(row: EditRow) {
+    if (row.original) updateRow(row.key, { removed: true });
+    else setRows((list) => list.filter((x) => x.key !== row.key));
+  }
+
+  function undoRow(row: EditRow) {
+    if (!row.original) return;
+    const { room_id, weekday, start_time, end_time } = row.original;
+    updateRow(row.key, {
+      room_id, weekday, start_time, end_time, removed: false,
+      shift: detectShift(start_time, end_time, shiftDefaults) ?? "custom",
+    });
+  }
+
+  function lineOf(r: SlotData) {
     const room = roomMap.get(r.room_id)?.name ?? "Sala";
     return `${WEEKDAY_LABELS[r.weekday]} - ${hhmm(r.start_time)} às ${hhmm(r.end_time)} - ${room}`;
+  }
+
+  function changesOf(a: Addendum) {
+    const list = asChangedRows(a.schedule_changes);
+    return {
+      included: list.filter((r) => !r.op || r.op === "incluir").map(lineOf),
+      changed: list.filter((r) => r.op === "alterar")
+        .map((r) => (r.previous ? `De ${lineOf(r.previous)} para ${lineOf(r)}` : lineOf(r))),
+      removed: list.filter((r) => r.op === "remover").map(lineOf),
+    };
   }
 
   /** Dados do aditivo para o PDF e para o documento enviado à assinatura. */
@@ -353,6 +419,7 @@ export function ContractAddendumDialog({
     const pdfData = buildPdfData();
     if (!pdfData) throw new Error("Dados incompletos do contrato para gerar o PDF.");
     const isSchedule = a.kind === "turnos_salas";
+    const changes = changesOf(a);
     return {
       contract: pdfData,
       addendum: {
@@ -363,7 +430,9 @@ export function ContractAddendumDialog({
         percent: a.percent == null ? null : Number(a.percent),
         kind: isSchedule ? "turnos_salas" : "reajuste",
         effective_date: a.effective_date,
-        schedule_lines: isSchedule ? asChangedRows(a.schedule_changes).map(lineOf) : undefined,
+        schedule_lines: isSchedule ? changes.included : undefined,
+        changed_lines: isSchedule ? changes.changed : undefined,
+        removed_lines: isSchedule ? changes.removed : undefined,
       },
     };
   }
@@ -438,14 +507,11 @@ export function ContractAddendumDialog({
 
   async function submitReajuste() {
     if (!contract) return;
-    if (!month) { toast.error("Escolha o mês em que o novo valor passa a valer."); return; }
-    if (!validValue) { toast.error("Informe o percentual ou o novo valor mensal."); return; }
-    if (!valueChanged) { toast.error("O novo valor é igual ao valor atual."); return; }
     setSaving(true);
     try {
       const { data, error } = await supabase.rpc("create_contract_addendum", {
         _contract_id: contract.id,
-        _effective_month: month,
+        _effective_month: effectiveMonth,
         _new_value: Number(newValue.toFixed(2)),
         _notes: notes.trim() || undefined,
       });
@@ -478,7 +544,7 @@ export function ContractAddendumDialog({
           kept > 0 ? `${kept} já com pagamento permanecem no valor anterior.` : null,
           res.applied_now
             ? "O valor do contrato já foi atualizado."
-            : `O valor do contrato muda em ${monthLabel(month).toLowerCase()}.`,
+            : `O valor do contrato muda em ${effectiveMonthText}.`,
           pdfOk ? "O PDF foi baixado e anexado ao contrato." : null,
         ].filter(Boolean).join(" "),
       });
@@ -487,6 +553,7 @@ export function ContractAddendumDialog({
       setNotes("");
       await loadAddenda(contract.id);
       onChanged();
+      setTab("historico");
     } catch (err) {
       toast.error("Não foi possível criar o aditivo", { description: errorMessage(err) });
     } finally {
@@ -494,7 +561,7 @@ export function ContractAddendumDialog({
     }
   }
 
-  /** Gera as reservas dos horários de um aditivo, com os conflitos registrados em Conflitos. */
+  /** Aditivos antigos com reservas pendentes: gera as reservas e registra os conflitos. */
   async function generateBookingsFor(a: Addendum): Promise<{ created: number; conflicts: number }> {
     if (!contract) throw new Error("Contrato não carregado.");
     const changed = asChangedRows(a.schedule_changes);
@@ -517,32 +584,35 @@ export function ContractAddendumDialog({
     return { created: res.created, conflicts: res.conflictsRegistered };
   }
 
-  async function submitSchedules() {
-    if (!contract || saving) return;
-    if (!scheduleReady) { toast.error("Revise a data de vigência e os horários."); return; }
-    if (value.trim() !== "" && !validValue) { toast.error("O novo valor mensal é inválido."); return; }
+  /** Efeito na agenda em frases curtas, para a prévia, a confirmação e o aviso final. */
+  function agendaText(p: ChangeResult): string {
+    const parts = [
+      p.bookings_adjusted > 0 ? `${plural(p.bookings_adjusted, "reserva ajustada", "reservas ajustadas")}` : null,
+      p.bookings_cancelled > 0 ? `${plural(p.bookings_cancelled, "cancelada", "canceladas")}` : null,
+      p.bookings_created > 0 ? `${plural(p.bookings_created, "criada", "criadas")}` : null,
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(", ") : "nenhuma reserva muda";
+  }
 
-    // Confirmação única e sempre exibida: o aditivo de horários não pode ser desfeito depois.
-    const conflicting = plan?.conflicts.length ?? 0;
-    const created = planSummary?.items.length ?? 0;
-    const bookingsText = planSummary
-      ? `${created === 1 ? "Será criada" : "Serão criadas"} ${plural(created, "reserva", "reservas")} entre ${formatDay(planSummary.first)} e ${formatDay(planSummary.last)}`
-      : plan
-        ? "Nenhuma reserva nova será criada"
-        : `As reservas dos novos horários serão criadas a partir de ${formatDateOnlyBR(effDate)}`;
-    const valueClause = valueChanged
-      ? `o valor mensal passa de ${brl(current)} para ${brl(newValue)} a partir de ${effectiveMonthText}`
-      : "o valor mensal não muda";
+  async function submitSchedules() {
+    if (!contract || saving || !changeArgs || !plan) return;
+
+    // Confirmação sempre exibida: a mudança de horários não pode ser desfeita depois.
+    const conflicting = plan.conflicts.length;
     const ok = await confirm({
       title: "Criar o aditivo?",
       description: (
         <>
-          {bookingsText}, {valueClause} e o PDF será baixado e anexado ao contrato.{" "}
+          A partir de {formatDateOnlyBR(effDate)}, na agenda: {agendaText(plan)}.{" "}
+          {valueChanged
+            ? `O valor mensal passa de ${brl(current)} para ${brl(newValue)} a partir de ${effectiveMonthText}.`
+            : "O valor mensal não muda."}{" "}
+          O PDF será baixado e anexado ao contrato.{" "}
           <strong>Este aditivo não pode ser desfeito pelo sistema.</strong>
           {conflicting > 0 && (
             <>
-              {" "}{plural(conflicting, "reserva vai coincidir", "reservas vão coincidir")} com outras reservas. Elas serão
-              criadas como &quot;em conflito&quot; e registradas em Conflitos para você resolver.
+              {" "}{plural(conflicting, "reserva vai coincidir", "reservas vão coincidir")} com outras e
+              {conflicting === 1 ? " ficará registrada" : " ficarão registradas"} em Conflitos para você resolver.
             </>
           )}
         </>
@@ -554,57 +624,34 @@ export function ContractAddendumDialog({
 
     setSaving(true);
     try {
-      const payload = rows.map((r) => ({
-        room_id: r.room_id, weekday: r.weekday, start_time: r.start_time, end_time: r.end_time,
-      })) as unknown as Json;
-      const { data, error } = await supabase.rpc("create_contract_schedule_addendum", {
-        _contract_id: contract.id,
-        _effective_date: effDate,
-        _rows: payload,
-        _new_value: valueChanged ? Number(newValue.toFixed(2)) : undefined,
+      const { data, error } = await supabase.rpc("apply_contract_schedule_change", {
+        ...changeArgs,
         _notes: notes.trim() || undefined,
       });
       if (error) throw error;
-      const res = data as {
-        addendum_id: string; addendum_number: number; schedules_added: number; applied_now: boolean;
-        value_changed: boolean; receivables_updated: number;
-        receivables_partial_kept: number; receivables_received_kept: number;
-      };
+      const res = data as unknown as ChangeResult & { addendum_id: string };
 
-      const { data: row } = await supabase
-        .from("contract_addenda").select("*").eq("id", res.addendum_id).single();
-
-      let bookingsText = "";
-      let pendingBookings = false;
-      if (row) {
-        try {
-          const g = await generateBookingsFor(row as Addendum);
-          bookingsText = `${g.created} reserva(s) criadas no calendário${g.conflicts > 0 ? `, ${g.conflicts} conflito(s) registrados` : ""}.`;
-        } catch (err) {
-          pendingBookings = true;
-          toast.warning("Aditivo criado, mas as reservas não foram geradas", {
-            description: `${errorMessage(err)} Use "Gerar reservas" no histórico para tentar de novo.`,
-          });
-        }
-        try {
-          const file = await buildAndAttach(row as Addendum, "warn");
-          if (file) saveBlob(file.blob, file.fileName);
-        } catch (err) {
-          toast.warning("Aditivo criado, mas o PDF não foi gerado", {
-            description: `${errorMessage(err)} Use o botão de PDF no histórico para tentar de novo.`,
-          });
-        }
+      try {
+        const { data: row, error: rowError } = await supabase
+          .from("contract_addenda").select("*").eq("id", res.addendum_id).single();
+        if (rowError) throw rowError;
+        const file = await buildAndAttach(row as Addendum, "warn");
+        if (file) saveBlob(file.blob, file.fileName);
+      } catch (err) {
+        toast.warning("Aditivo criado, mas o PDF não foi gerado", {
+          description: `${errorMessage(err)} Use o botão de PDF no histórico para tentar de novo.`,
+        });
       }
 
-      const kept = res.receivables_partial_kept + res.receivables_received_kept;
       toast.success(`${res.addendum_number}º aditivo criado`, {
         description: [
-          `${res.schedules_added} horário(s) incluído(s) a partir de ${formatDateOnlyBR(effDate)}.`,
-          bookingsText || (pendingBookings ? "Reservas pendentes." : null),
-          res.value_changed ? `${res.receivables_updated} recebível(is) com o valor novo${kept > 0 ? `; ${kept} com pagamento ficaram no valor anterior` : ""}.` : null,
+          `Agenda: ${agendaText(res)}.`,
+          res.conflicts.length > 0 ? `${plural(res.conflicts.length, "conflito registrado", "conflitos registrados")} em Conflitos.` : null,
+          res.value_changed
+            ? `${res.receivables_updated} recebível(is) com o valor novo${res.receivables_kept > 0 ? `; ${res.receivables_kept} com pagamento ficaram no valor anterior` : ""}.`
+            : null,
         ].filter(Boolean).join(" "),
       });
-      setRows([]);
       setPercent("");
       setValue("");
       setNotes("");
@@ -745,40 +792,152 @@ export function ContractAddendumDialog({
     }
   }
 
-  const valueFields = (optional: boolean) => (
-    <>
-      <div className="space-y-2">
-        <Label htmlFor="adt-percent">Percentual (%){optional ? " · opcional" : ""}</Label>
-        <Input
-          id="adt-percent" type="number" step="0.01" inputMode="decimal"
-          value={percent} onChange={(e) => onPercentChange(e.target.value)}
-          placeholder="0,00"
-        />
+  function renderRow(r: EditRow) {
+    if (r.removed) {
+      return (
+        <div key={r.key} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed p-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+            <Badge variant="destructive">Removido</Badge>
+            <span className="text-muted-foreground line-through">{lineOf(r)}</span>
+          </div>
+          <Button type="button" size="sm" variant="outline" onClick={() => undoRow(r)}>
+            <Undo2 className="mr-2 h-4 w-4" aria-hidden="true" /> Manter horário
+          </Button>
+        </div>
+      );
+    }
+    const changed = isRowChanged(r);
+    const touched = changed || !r.original;
+    // choque que já existia numa linha intocada não é assunto deste aditivo
+    const conflicts = (conflictsByKey.get(r.key) ?? []).filter((c) => touched || c.kind === "interno");
+    const labels = [...new Set(conflicts.map((c) =>
+      c.start_min !== undefined && c.end_min !== undefined
+        ? `${c.label}, ${fromMin(c.start_min)}–${fromMin(c.end_min)}` : c.label))];
+    const suggestion = conflicts.length > 0
+      ? suggestAlternatives(r, keptRows.indexOf(r), keptRows, busySlots, rooms)
+      : { alternativeRooms: [], alternativeStart: null };
+    const timesOk = !!r.start_time && !!r.end_time && r.end_time > r.start_time;
+    const roomOptions = rooms.filter((room) => room.active || room.id === r.original?.room_id);
+    return (
+      <div
+        key={r.key}
+        className={cn(
+          "space-y-2 rounded-lg border p-3",
+          conflicts.length > 0 ? "border-destructive bg-destructive/5" : touched && "border-primary",
+        )}
+      >
+        {touched && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Badge variant={r.original ? "warning" : "success"}>{r.original ? "Alterado" : "Novo"}</Badge>
+              {r.original && <span className="text-muted-foreground">Hoje: {lineOf(r.original)}</span>}
+            </div>
+            {r.original && (
+              <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => undoRow(r)}>
+                <Undo2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Desfazer
+              </Button>
+            )}
+          </div>
+        )}
+        <div className="grid grid-cols-2 items-end gap-2 sm:grid-cols-[4.75rem_1.1fr_1.3fr_1fr_1fr_auto]">
+          <div className="space-y-1">
+            <Label htmlFor={`adt-wd-${r.key}`} className="text-xs">Dia</Label>
+            <Select value={String(r.weekday)} onValueChange={(v) => updateRow(r.key, { weekday: Number(v) })}>
+              <SelectTrigger id={`adt-wd-${r.key}`}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {WEEKDAY_LABELS.map((label, w) => <SelectItem key={w} value={String(w)}>{label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`adt-room-${r.key}`} className="text-xs">Sala</Label>
+            <Select value={r.room_id} onValueChange={(v) => updateRow(r.key, { room_id: v })}>
+              <SelectTrigger id={`adt-room-${r.key}`}><SelectValue placeholder="Sala" /></SelectTrigger>
+              <SelectContent>
+                {roomOptions.map((room) => <SelectItem key={room.id} value={room.id}>{room.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="col-span-2 space-y-1 sm:col-span-1">
+            <Label htmlFor={`adt-shift-${r.key}`} className="text-xs">Turno</Label>
+            <Select value={r.shift} onValueChange={(v) => changeShift(r.key, v as ShiftKey | "custom")}>
+              <SelectTrigger id={`adt-shift-${r.key}`}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {(Object.keys(SHIFT_LABELS) as ShiftKey[]).map((k) => (
+                  <SelectItem key={k} value={k}>{SHIFT_LABELS[k]}</SelectItem>
+                ))}
+                <SelectItem value="custom">Horário livre</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`adt-start-${r.key}`} className="text-xs">Início</Label>
+            <Input
+              id={`adt-start-${r.key}`} type="time" value={r.start_time}
+              onChange={(e) => updateRow(r.key, { start_time: e.target.value, shift: "custom" })}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`adt-end-${r.key}`} className="text-xs">Fim</Label>
+            <Input
+              id={`adt-end-${r.key}`} type="time" value={r.end_time}
+              onChange={(e) => updateRow(r.key, { end_time: e.target.value, shift: "custom" })}
+            />
+          </div>
+          <div className="col-span-2 flex justify-end sm:col-span-1">
+            <Button
+              type="button" size="icon" variant="ghost"
+              aria-label={`Remover o horário ${lineOf(r)}`} title="Remover horário"
+              onClick={() => removeRow(r)}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+        {timesOk && r.room_id ? (
+          <ScheduleTimeline
+            weekday={r.weekday} roomId={r.room_id}
+            startMin={tm(r.start_time)} endMin={tm(r.end_time)}
+            busy={busySlots} otherRows={keptRows.filter((x) => x.key !== r.key)}
+            hasConflict={conflicts.length > 0}
+          />
+        ) : (
+          <p className="text-xs text-destructive">O horário final deve ser depois do inicial.</p>
+        )}
+        {labels.length > 0 && (
+          <p className="text-xs text-destructive">Conflita com: {labels.join("; ")}</p>
+        )}
+        {(suggestion.alternativeRooms.length > 0 || suggestion.alternativeStart) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted-foreground">Sugestões:</span>
+            {suggestion.alternativeRooms.map((room) => (
+              <Button
+                key={room.id} type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
+                onClick={() => updateRow(r.key, { room_id: room.id })}
+              >
+                Trocar para {room.name}
+              </Button>
+            ))}
+            {suggestion.alternativeStart && (
+              <Button
+                type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
+                onClick={() => {
+                  const start = suggestion.alternativeStart!;
+                  updateRow(r.key, {
+                    start_time: start,
+                    end_time: fromMin(tm(start) + tm(r.end_time) - tm(r.start_time)),
+                    shift: "custom",
+                  });
+                }}
+              >
+                Mover para {suggestion.alternativeStart}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
-      <div className="space-y-2">
-        <Label htmlFor="adt-value">Novo valor mensal (R$){optional ? " · opcional" : ""}</Label>
-        <Input
-          id="adt-value" type="number" step="0.01" min="0" inputMode="decimal"
-          value={value} onChange={(e) => onValueChange(e.target.value)}
-          placeholder="0,00"
-        />
-      </div>
-    </>
-  );
-
-  const valueSummary = (
-    <p className="text-xs text-muted-foreground" aria-live="polite">
-      {valueChanged ? (
-        <>
-          {brl(current)} → <strong className="text-foreground">{brl(newValue)}</strong> ({diff > 0 ? "+" : "−"}
-          {brl(Math.abs(diff))} por mês{pctShown != null ? `, ${diff > 0 ? "+" : "−"}${Math.abs(pctShown).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%` : ""}).
-          Preencher um dos campos calcula o outro; o valor em reais é o que vale.
-        </>
-      ) : (
-        "Preencha o percentual ou o novo valor: um calcula o outro."
-      )}
-    </p>
-  );
+    );
+  }
 
   const sigTarget: SignatureTarget | null = sigAddendum && contract ? {
     contractId: contract.id,
@@ -789,17 +948,6 @@ export function ContractAddendumDialog({
   } : null;
 
   const hasPendingBookings = addenda.some((a) => a.bookings_pending && a.status !== "cancelado");
-
-  const addRowButton = (
-    <Button
-      type="button" size="sm"
-      variant={rows.length === 0 ? "default" : "outline"}
-      disabled={activeRooms.length === 0}
-      onClick={() => setRows((list) => [...list, newRow()])}
-    >
-      <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> Adicionar horário
-    </Button>
-  );
 
   return (
     <>
@@ -816,9 +964,8 @@ export function ContractAddendumDialog({
         </DialogHeader>
 
         <Tabs value={tab} onValueChange={(v) => setTab(v as DialogTab)} className="flex min-h-0 flex-1 flex-col gap-4">
-          <TabsList className="grid h-auto w-full grid-cols-3 md:h-auto">
-            <TabsTrigger value="reajuste" className="whitespace-normal text-center leading-tight">Reajuste de valor</TabsTrigger>
-            <TabsTrigger value="turnos_salas" className="whitespace-normal text-center leading-tight">Incluir turnos ou salas</TabsTrigger>
+          <TabsList className="grid h-auto w-full grid-cols-2 md:h-auto">
+            <TabsTrigger value="alterar" className="whitespace-normal text-center leading-tight">Horários e valor</TabsTrigger>
             <TabsTrigger value="historico" className="gap-1.5 whitespace-normal text-center leading-tight">
               Histórico{!loading && addenda.length > 0 ? ` (${addenda.length})` : ""}
               {hasPendingBookings && (
@@ -832,266 +979,156 @@ export function ContractAddendumDialog({
 
           {/* o corpo rola por dentro: o cabeçalho, as abas e os botões ficam parados e o diálogo não muda de altura */}
           <div className="-mx-2 min-h-0 flex-1 overflow-y-auto px-2 pb-1">
-            <TabsContent value="reajuste" className="mt-0">
-              {pending ? (
-                <div className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm">
-                  <p className="font-medium">
-                    Reajuste programado: {brl(Number(pending.new_value))} a partir de {monthLabel(pending.effective_month).toLowerCase()}.
-                  </p>
-                  <p className="text-muted-foreground">
-                    Só pode haver um reajuste programado por vez. O valor do contrato troca sozinho no mês de vigência.
-                    Para criar outro, cancele este antes.
+            <TabsContent value="alterar" className="mt-0">
+              <form
+                id="adt-form" className="space-y-6"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (disabledReason) return;
+                  void (scheduleChanged ? submitSchedules() : submitReajuste());
+                }}
+              >
+                <div className="space-y-2">
+                  <Label htmlFor="adt-date">Vale a partir de</Label>
+                  <Input
+                    id="adt-date" type="date" className="sm:max-w-56" value={effDate}
+                    min={minDate} max={maxDate ?? undefined}
+                    aria-invalid={!dateValid} aria-describedby="adt-date-help"
+                    onChange={(e) => setEffDate(e.target.value)}
+                  />
+                  <p id="adt-date-help" className={cn("text-xs", dateError ? "text-destructive" : "text-muted-foreground")}>
+                    {dateError ?? `Os horários mudam nesse dia. O valor novo vale para todo o mês de ${effectiveMonthText}.`}
                   </p>
                 </div>
-              ) : (
-                <form id="adt-form-reajuste" className="space-y-4" onSubmit={(e) => { e.preventDefault(); void submitReajuste(); }}>
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    {valueFields(false)}
-                    <div className="space-y-2">
-                      <Label htmlFor="adt-month">Vale a partir de</Label>
-                      <Select value={month} onValueChange={setMonth}>
-                        <SelectTrigger id="adt-month" aria-describedby="adt-month-help"><SelectValue placeholder="Mês" /></SelectTrigger>
-                        <SelectContent>
-                          {months.map((m) => (
-                            <SelectItem key={m} value={m}>{monthLabel(m)}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <p id="adt-month-help" className="text-xs text-muted-foreground">Mês em que o novo valor passa a valer</p>
-                    </div>
+
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="font-serif text-lg">Horários do contrato</h3>
+                    <Button
+                      type="button" size="sm" variant="outline" disabled={activeRooms.length === 0}
+                      onClick={() => setRows((list) => [...list, newRow()])}
+                    >
+                      <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> Adicionar horário
+                    </Button>
                   </div>
-
-                  {valueSummary}
-
-                  <div className="space-y-2">
-                    <Label htmlFor="adt-notes">Observações internas (não vão no PDF)</Label>
-                    <Textarea
-                      id="adt-notes" rows={2} value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                      placeholder="Ex.: reajuste anual combinado por WhatsApp"
-                    />
-                  </div>
-
-                  <p className="text-xs text-muted-foreground">
-                    Recebíveis do contrato sem nenhum pagamento, a partir do mês escolhido, passam ao valor novo.
-                    Os que já têm pagamento parcial ou total ficam como estão. O PDF do aditivo é baixado
-                    e anexado ao contrato para assinatura.
+                  <p className="text-xs text-muted-foreground" aria-live="polite">
+                    {busyState === "loading"
+                      ? "Verificando os horários ocupados…"
+                      : busyState === "error"
+                        ? "Não foi possível carregar os horários ocupados. Confira o calendário antes de criar."
+                        : "Em cinza, o que já está ocupado na sala nesse dia da semana."}
                   </p>
-                </form>
-              )}
-            </TabsContent>
-
-            <TabsContent value="turnos_salas" className="mt-0">
-              <form id="adt-form-turnos" className="space-y-4" onSubmit={(e) => { e.preventDefault(); void submitSchedules(); }}>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <div className="space-y-2">
-                    <Label htmlFor="adt-date">Vale a partir de</Label>
-                    <Input
-                      id="adt-date" type="date" value={effDate}
-                      min={todayStr} max={contract?.end_date ?? undefined}
-                      aria-invalid={!!effDate && !dateValid}
-                      aria-describedby="adt-date-help"
-                      onChange={(e) => setEffDate(e.target.value)}
-                    />
-                    <p id="adt-date-help" className="text-xs text-muted-foreground">Primeiro dia em que os novos horários valem</p>
-                    {effDate && dateError && <p className="text-xs text-destructive">{dateError}</p>}
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  <h3 className="font-serif text-lg">Horários a incluir</h3>
                   {rows.length === 0 && (
-                    <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed p-5 text-center">
-                      <p className="text-sm text-muted-foreground">
-                        {activeRooms.length === 0
-                          ? "Não há salas ativas. Cadastre ou ative uma sala para incluir horários."
-                          : "Adicione os dias, salas e turnos que serão incluídos."}
-                      </p>
-                      {addRowButton}
-                    </div>
-                  )}
-                  {rows.map((r, i) => (
-                    <div key={r.key} className="space-y-2 rounded-lg border p-3">
-                      <div className="grid gap-3 sm:grid-cols-[1fr_1.2fr_1fr_auto]">
-                        <div className="space-y-1">
-                          <Label htmlFor={`adt-wd-${r.key}`} className="text-xs">Dia</Label>
-                          <Select value={String(r.weekday)} onValueChange={(v) => updateRow(r.key, { weekday: Number(v) })}>
-                            <SelectTrigger id={`adt-wd-${r.key}`}><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              {WEEKDAY_LABELS.map((label, w) => (
-                                <SelectItem key={w} value={String(w)}>{label}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="space-y-1">
-                          <Label htmlFor={`adt-room-${r.key}`} className="text-xs">Sala</Label>
-                          <Select value={r.room_id} onValueChange={(v) => updateRow(r.key, { room_id: v })}>
-                            <SelectTrigger id={`adt-room-${r.key}`}><SelectValue placeholder="Sala" /></SelectTrigger>
-                            <SelectContent>
-                              {activeRooms.map((room) => (
-                                <SelectItem key={room.id} value={room.id}>{room.name}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="space-y-1">
-                          <Label htmlFor={`adt-shift-${r.key}`} className="text-xs">Turno</Label>
-                          <Select value={r.shift} onValueChange={(v) => changeShift(r.key, v as ShiftKey | "custom")}>
-                            <SelectTrigger id={`adt-shift-${r.key}`}><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              {(Object.keys(SHIFT_LABELS) as ShiftKey[]).map((k) => (
-                                <SelectItem key={k} value={k}>{SHIFT_LABELS[k]}</SelectItem>
-                              ))}
-                              <SelectItem value="custom">Horário livre</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="flex items-end">
-                          <Button
-                            type="button" size="icon" variant="ghost"
-                            aria-label={`Remover o horário ${i + 1}`} title="Remover horário"
-                            onClick={() => setRows((list) => list.filter((x) => x.key !== r.key))}
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </Button>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 gap-3 sm:max-w-sm">
-                        <div className="space-y-1">
-                          <Label htmlFor={`adt-start-${r.key}`} className="text-xs">Início</Label>
-                          <Input
-                            id={`adt-start-${r.key}`} type="time" value={r.start_time}
-                            onChange={(e) => updateRow(r.key, { start_time: e.target.value, shift: "custom" })}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <Label htmlFor={`adt-end-${r.key}`} className="text-xs">Fim</Label>
-                          <Input
-                            id={`adt-end-${r.key}`} type="time" value={r.end_time}
-                            onChange={(e) => updateRow(r.key, { end_time: e.target.value, shift: "custom" })}
-                          />
-                        </div>
-                      </div>
-                      {r.end_time <= r.start_time && (
-                        <p className="text-xs text-destructive">O horário final deve ser depois do inicial.</p>
-                      )}
-                      {(rowConflicts[i] ?? []).map((c, j) => (
-                        <p key={j} className="text-xs text-destructive">
-                          {c.kind === "interno"
-                            ? `${c.label}: sobreposição no próprio contrato, ajuste este horário.`
-                            : `Conflita com: ${c.label}`}
-                        </p>
-                      ))}
-                    </div>
-                  ))}
-                  {rows.length > 0 && addRowButton}
-                </div>
-
-                <div className="space-y-3">
-                  <h3 className="font-serif text-lg">Novo valor mensal (opcional)</h3>
-                  {anyPendingValue ? (
-                    <p className="text-xs text-muted-foreground">
-                      Há um reajuste programado neste contrato. Cancele-o no histórico antes de informar outro valor.
+                    <p className="rounded-lg border border-dashed p-5 text-center text-sm text-muted-foreground">
+                      Este contrato não tem horários na grade.
                     </p>
+                  )}
+                  {rows.map(renderRow)}
+                </section>
+
+                <section className="space-y-3">
+                  <h3 className="font-serif text-lg">Valor mensal</h3>
+                  {pendingValue ? (
+                    <div className="space-y-1 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+                      <p className="font-medium">
+                        Reajuste programado: {brl(Number(pendingValue.new_value))} a partir de {monthLabel(pendingValue.effective_month).toLowerCase()}.
+                      </p>
+                      <p className="text-muted-foreground">
+                        {pendingValue.kind === "reajuste"
+                          ? "Só pode haver um por vez. Para informar outro valor, cancele este no histórico."
+                          : "Só pode haver um por vez. Um valor novo poderá ser informado depois que este entrar em vigor."}
+                      </p>
+                    </div>
                   ) : (
                     <>
-                      <div className="grid gap-3 sm:grid-cols-3">{valueFields(true)}</div>
-                      {valueSummary}
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="space-y-2">
+                          <Label htmlFor="adt-current">Valor atual</Label>
+                          <Input id="adt-current" value={brl(current)} readOnly disabled />
+                        </div>
+                        <div className="space-y-2">
+                          <Label htmlFor="adt-percent">Percentual (%)</Label>
+                          <Input
+                            id="adt-percent" type="number" step="0.01" inputMode="decimal"
+                            value={percent} onChange={(e) => onPercentChange(e.target.value)} placeholder="0,00"
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label htmlFor="adt-value">Novo valor mensal (R$)</Label>
+                          <Input
+                            id="adt-value" type="number" step="0.01" min="0" inputMode="decimal"
+                            value={value} onChange={(e) => onValueChange(e.target.value)} placeholder="0,00"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-xs text-muted-foreground" aria-live="polite">
+                        {valueChanged ? (
+                          <>
+                            {brl(current)} → <strong className="text-foreground">{brl(newValue)}</strong> ({diff > 0 ? "+" : "−"}
+                            {brl(Math.abs(diff))} por mês{pctShown != null ? `, ${diff > 0 ? "+" : "−"}${Math.abs(pctShown).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%` : ""}).
+                            Recebíveis com algum pagamento ficam como estão.
+                          </>
+                        ) : scheduleChanged ? (
+                          "Mudar horários não altera o valor sozinho. Se o preço muda, informe o percentual ou o novo valor."
+                        ) : (
+                          "Preencha o percentual ou o novo valor: um calcula o outro. Deixe vazio para manter o valor."
+                        )}
+                      </p>
                     </>
                   )}
-                </div>
+                </section>
 
                 <div className="space-y-2">
-                  <Label htmlFor="adt-notes2">Observações internas (não vão no PDF)</Label>
+                  <Label htmlFor="adt-notes">Observações internas (não vão no PDF)</Label>
                   <Textarea
-                    id="adt-notes2" rows={2} value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
+                    id="adt-notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Ex.: redução de turno combinada por WhatsApp"
                   />
                 </div>
 
-                <div className="space-y-2">
-                  <h3 className="font-serif text-lg">Prévia antes de criar</h3>
-                  <div className="space-y-3 rounded-lg border bg-muted/40 p-3 text-sm" aria-live="polite">
-                    {!scheduleReady ? (
-                      <p className="text-muted-foreground">
-                        Informe a data de vigência e ao menos um horário válido para ver as reservas e o impacto no valor.
-                      </p>
-                    ) : planLoading ? (
-                      <p className="text-muted-foreground">Calculando as reservas…</p>
-                    ) : plan ? (
-                      <div className="space-y-2">
-                        {planSummary ? (
-                          <>
-                            <p>
-                              <strong>{plural(planSummary.items.length, "reserva", "reservas")}</strong>{" "}
-                              {planSummary.items.length === 1 ? "será gerada" : "serão geradas"} entre{" "}
-                              <strong>{formatDay(planSummary.first)}</strong> e <strong>{formatDay(planSummary.last)}</strong>,{" "}
-                              {planSummary.perWeek} por semana ({planSummary.weekdays.map((w) => WEEKDAY_LABELS[w]).join(", ")}).
-                            </p>
-                            {!contract?.end_date && (
-                              <p className="text-xs text-muted-foreground">
-                                O contrato não tem data fim: o sistema gera os próximos 12 meses.
-                              </p>
-                            )}
-                            <ul className="space-y-0.5 text-xs tabular-nums text-muted-foreground">
-                              {planSummary.items.slice(0, 6).map((b, i) => (
-                                <li key={i}>
-                                  {formatDay(b.start)} ({WEEKDAY_LABELS[b.weekday]}) · {roomMap.get(b.room_id)?.name ?? "Sala"} · {formatClock(b.start)}–{formatClock(b.end)}
-                                  {planSummary.conflictKeys.has(`${b.room_id}|${b.start_at}`) && (
-                                    <span className="font-medium text-destructive"> · em conflito</span>
-                                  )}
-                                </li>
-                              ))}
-                              {planSummary.items.length > 6 && <li>e mais {planSummary.items.length - 6}</li>}
-                            </ul>
-                          </>
-                        ) : (
+                {scheduleChanged && (
+                  <section className="space-y-2">
+                    <h3 className="font-serif text-lg">Prévia antes de criar</h3>
+                    <div className="space-y-3 rounded-lg border bg-muted/40 p-3 text-sm" aria-live="polite">
+                      {planLoading ? (
+                        <p className="text-muted-foreground">Calculando o efeito na agenda…</p>
+                      ) : planError ? (
+                        <p className="text-destructive">{planError}</p>
+                      ) : !plan ? (
+                        <p className="text-muted-foreground">Complete a data e os horários para ver o efeito na agenda.</p>
+                      ) : (
+                        <>
                           <p>
-                            Nenhuma reserva nova será gerada neste período.
-                            {plan.alreadyExisting > 0 && ` ${plural(plan.alreadyExisting, "reserva já existe", "reservas já existem")} no calendário.`}
+                            A partir de <strong>{formatDateOnlyBR(effDate)}</strong>: {agendaText(plan)}. As reservas anteriores não mudam.
                           </p>
-                        )}
-                        {plan.conflicts.length > 0 ? (
-                          <>
-                            <p className="font-medium text-destructive">
-                              {plural(plan.conflicts.length, "reserva", "reservas")} em conflito com outras reservas.
-                            </p>
-                            <ul className="max-h-32 space-y-0.5 overflow-auto text-xs tabular-nums text-muted-foreground">
-                              {plan.conflicts.slice(0, 8).map((c, i) => (
-                                <li key={i}>
-                                  {c.date.toLocaleDateString("pt-BR")} ({WEEKDAY_LABELS[c.schedule.weekday]}) · {roomMap.get(c.schedule.room_id)?.name ?? "Sala"} · {c.schedule.start_time}–{c.schedule.end_time}
-                                </li>
-                              ))}
-                              {plan.conflicts.length > 8 && <li>e mais {plan.conflicts.length - 8}…</li>}
-                            </ul>
-                          </>
-                        ) : (
-                          <p className="text-muted-foreground">Nenhum conflito com outras reservas.</p>
-                        )}
-                      </div>
-                    ) : (
-                      <p className="text-muted-foreground">Não foi possível calcular a prévia agora.</p>
-                    )}
-
-                    {scheduleReady && !planLoading && (
-                      <p>{valueChanged ? `Valor mensal: ${valueChangeText}.` : "O valor mensal não muda."}</p>
-                    )}
-
-                    <p className="text-xs text-muted-foreground">
-                      Os horários e as reservas passam a valer na data escolhida. As salas novas entram nos recebíveis
-                      do contrato a partir desse mês. O PDF do aditivo é baixado e anexado ao contrato para assinatura.
-                    </p>
-                  </div>
-
-                  <div role="note" className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-foreground">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-ink" aria-hidden="true" />
-                    <p>
-                      Depois de criado, este aditivo não pode ser cancelado aqui. Para corrigir, será preciso ajustar
-                      horários e reservas manualmente.
-                    </p>
-                  </div>
-                </div>
+                          {plan.bookings_kept.length > 0 && (
+                            <div>
+                              <p className="font-medium">
+                                {plural(plan.bookings_kept.length, "reserva foi movida ou ajustada à mão e não será alterada", "reservas foram movidas ou ajustadas à mão e não serão alteradas")}.
+                                Cancele no calendário se não forem mais necessárias:
+                              </p>
+                              <SlotList items={plan.bookings_kept} roomName={(id) => roomMap.get(id)?.name ?? "Sala"} />
+                            </div>
+                          )}
+                          {plan.conflicts.length > 0 ? (
+                            <div>
+                              <p className="font-medium text-destructive">
+                                {plural(plan.conflicts.length, "conflito", "conflitos")} com outras reservas:
+                              </p>
+                              <SlotList items={plan.conflicts} roomName={(id) => roomMap.get(id)?.name ?? "Sala"} />
+                            </div>
+                          ) : (
+                            <p className="text-muted-foreground">Nenhum conflito com outras reservas.</p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    <div role="note" className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-foreground">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-ink" aria-hidden="true" />
+                      <p>Mudança de horários não pode ser cancelada depois. Para corrigir, crie outro aditivo.</p>
+                    </div>
+                  </section>
+                )}
               </form>
             </TabsContent>
 
@@ -1116,7 +1153,7 @@ export function ContractAddendumDialog({
                       {addenda.map((a) => {
                         const cancelled = a.status === "cancelado";
                         const isSchedule = a.kind === "turnos_salas";
-                        const changedRows = asChangedRows(a.schedule_changes);
+                        const changes = changesOf(a);
                         const valueDiffers = Math.abs(Number(a.new_value) - Number(a.previous_value)) >= 0.005;
                         return (
                           <TableRow key={a.id} className={cancelled ? "text-muted-foreground" : undefined}>
@@ -1127,10 +1164,16 @@ export function ContractAddendumDialog({
                             <TableCell>
                               {isSchedule && (
                                 <div>
-                                  Inclusão de {changedRows.length} horário(s)
-                                  <ul className="text-xs text-muted-foreground">
-                                    {changedRows.map((r, i) => <li key={i}>{lineOf(r)}</li>)}
-                                  </ul>
+                                  {([["Incluídos", changes.included], ["Alterados", changes.changed], ["Removidos", changes.removed]] as const)
+                                    .filter(([, lines]) => lines.length > 0)
+                                    .map(([title, lines]) => (
+                                      <div key={title}>
+                                        {title}
+                                        <ul className="text-xs text-muted-foreground">
+                                          {lines.map((line, i) => <li key={i}>{line}</li>)}
+                                        </ul>
+                                      </div>
+                                    ))}
                                 </div>
                               )}
                               {(!isSchedule || valueDiffers) && (
@@ -1220,11 +1263,8 @@ export function ContractAddendumDialog({
 
         {/* botões fixos fora da rolagem: o motivo de estar desabilitado fica sempre à vista */}
         <div className="flex flex-col gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-          {tab === "turnos_salas" && (
-            <p
-              id="adt-turnos-reason" aria-live="polite"
-              className="text-xs text-muted-foreground sm:max-w-[55%]"
-            >
+          {tab === "alterar" && (
+            <p id="adt-reason" aria-live="polite" className="text-xs text-muted-foreground sm:max-w-[55%]">
               {disabledReason}
             </p>
           )}
@@ -1232,26 +1272,13 @@ export function ContractAddendumDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
               Fechar
             </Button>
-            {tab === "reajuste" && !pending && (
+            {tab === "alterar" && (
               <Button
-                type="submit" form="adt-form-reajuste" className="flex-1 sm:flex-none"
-                disabled={saving || !validValue || !valueChanged || !month}
+                type="submit" form="adt-form" className="flex-1 sm:flex-none"
+                disabled={saving || !!disabledReason}
+                aria-describedby={disabledReason ? "adt-reason" : undefined}
               >
                 {saving ? "Criando aditivo..." : "Criar aditivo e gerar PDF"}
-              </Button>
-            )}
-            {tab === "turnos_salas" && (
-              <Button
-                type="submit" form="adt-form-turnos" className="flex-1 sm:flex-none"
-                disabled={saving || !!disabledReason}
-                aria-describedby={disabledReason ? "adt-turnos-reason" : undefined}
-              >
-                {saving ? "Criando aditivo..." : (
-                  <>
-                    <span className="sm:hidden">Criar aditivo</span>
-                    <span className="hidden sm:inline">Criar aditivo, gerar reservas e PDF</span>
-                  </>
-                )}
               </Button>
             )}
           </div>
